@@ -43,6 +43,10 @@ export function createFocusRing(agentId: string, accentHex: string): THREE.Group
     opacity: FOCUS_RING.fillIdleOpacity,
     side: THREE.DoubleSide,
     depthWrite: false,
+    // Anti z-fighting par le matériel (F-13), pas seulement les offsets Y.
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   const fill = new THREE.Mesh(fillGeo, fillMat);
   fill.rotation.x = -Math.PI / 2;
@@ -57,6 +61,9 @@ export function createFocusRing(agentId: string, accentHex: string): THREE.Group
     opacity: FOCUS_RING.idleOpacity,
     side: THREE.DoubleSide,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
   const ring = new THREE.Mesh(ringGeo, ringMat);
   ring.rotation.x = -Math.PI / 2;
@@ -71,6 +78,9 @@ export function createFocusRing(agentId: string, accentHex: string): THREE.Group
     opacity: FOCUS_RING.idleOpacity * 0.4,
     side: THREE.DoubleSide,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
   });
   const glow = new THREE.Mesh(glowGeo, glowMat);
   glow.rotation.x = -Math.PI / 2;

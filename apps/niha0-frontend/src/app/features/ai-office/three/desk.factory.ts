@@ -28,6 +28,16 @@ function mat(
   });
 }
 
+/** Géométries fixes partagées entre les 40 bureaux (F-04 : zéro doublon GPU). */
+const DESK_TOP_GEO = new THREE.BoxGeometry(1.7, 0.1, 0.85);
+const DESK_EDGE_GEO = new THREE.BoxGeometry(1.72, 0.04, 0.87);
+const SEAT_GEO = new THREE.BoxGeometry(0.5, 0.08, 0.45);
+const BACK_GEO = new THREE.BoxGeometry(0.5, 0.55, 0.07);
+const LEG_GEO_LOW = new THREE.CylinderGeometry(0.04, 0.05, 0.72, 6);
+const LEG_GEO_HIGH = new THREE.CylinderGeometry(0.04, 0.05, 0.72, 8);
+const CHAIR_LEG_GEO_LOW = new THREE.CylinderGeometry(0.03, 0.03, 0.42, 4);
+const CHAIR_LEG_GEO_HIGH = new THREE.CylinderGeometry(0.03, 0.03, 0.42, 6);
+
 /** Desk bezel / stand — theme-aware, never pure black. */
 function bezelHex(palette: ScenePalette): string {
   return palette.wall;
@@ -67,21 +77,21 @@ export function createAgentDesk(
   const bezelMat = mat(bezelHex(palette), { roughness: 0.45, metalness: 0.28 });
   const standMat = mat(standHex(palette), { roughness: 0.55, metalness: 0.18 });
 
-  const top = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.1, 0.85), wood);
+  const top = new THREE.Mesh(DESK_TOP_GEO, wood);
   top.position.y = 0.78;
   top.castShadow = castShadow;
   top.receiveShadow = true;
   group.add(top);
 
   const edge = new THREE.Mesh(
-    new THREE.BoxGeometry(1.72, 0.04, 0.87),
+    DESK_EDGE_GEO,
     mat(accentHex, { emissive: accentHex, emissiveIntensity: 0.08, metalness: 0.35 }),
   );
   edge.position.y = 0.72;
   group.add(edge);
 
   const legMat = mat(palette.wood, { roughness: 0.7, metalness: 0.05 });
-  const legGeo = new THREE.CylinderGeometry(0.04, 0.05, 0.72, legSeg);
+  const legGeo = legSeg <= 6 ? LEG_GEO_LOW : LEG_GEO_HIGH;
   for (const [x, z] of [
     [-0.7, -0.32],
     [0.7, -0.32],
@@ -94,13 +104,13 @@ export function createAgentDesk(
     group.add(leg);
   }
 
-  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.08, 0.45), wood);
+  const seat = new THREE.Mesh(SEAT_GEO, wood);
   seat.position.set(0, 0.45, 0.75);
   group.add(seat);
-  const back = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.55, 0.07), accent);
+  const back = new THREE.Mesh(BACK_GEO, accent);
   back.position.set(0, 0.75, 0.95);
   group.add(back);
-  const chairLegGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.42, chairSeg);
+  const chairLegGeo = chairSeg <= 4 ? CHAIR_LEG_GEO_LOW : CHAIR_LEG_GEO_HIGH;
   for (const [x, z] of [
     [-0.18, 0.6],
     [0.18, 0.6],

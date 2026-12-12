@@ -132,6 +132,14 @@ function addLights(scene: THREE.Scene, palette: ScenePalette, theme: SceneTheme)
     fill.position.set(-2, 12, 6);
     fill.castShadow = true;
     fill.shadow.mapSize.set(shadowSize, shadowSize);
+    // Même cadrage que le soleil jour : sans bornes explicites, le frustum
+    // par défaut (±5) tronquait les ombres des rangées externes (F-13 bis).
+    fill.shadow.camera.near = 1;
+    fill.shadow.camera.far = 64;
+    fill.shadow.camera.left = -20;
+    fill.shadow.camera.right = 22;
+    fill.shadow.camera.top = 18;
+    fill.shadow.camera.bottom = -18;
     fill.shadow.bias = -0.0002;
     scene.add(fill);
 

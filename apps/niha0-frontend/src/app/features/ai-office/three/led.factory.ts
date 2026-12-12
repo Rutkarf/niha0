@@ -2,6 +2,16 @@ import * as THREE from 'three';
 
 export type LedMode = 'off' | 'red' | 'green' | 'both';
 
+/**
+ * Fréquence de pulsation des LEDs en Hz — plafonnée à 1.1 Hz (F-11),
+ * très en dessous du seuil photosensibilité (3 éclairs/s).
+ */
+export const LED_PULSE_HZ = 1.1;
+
+/** Géométries partagées entre toutes les paires (F-04 : zéro doublon GPU). */
+const BULB_GEO = new THREE.SphereGeometry(0.055, 12, 10);
+const BAR_GEO = new THREE.CylinderGeometry(0.012, 0.012, 0.22, 8);
+
 function bulb(color: string): THREE.Mesh {
   const mat = new THREE.MeshStandardMaterial({
     color,
@@ -12,7 +22,7 @@ function bulb(color: string): THREE.Mesh {
     transparent: true,
     opacity: 0.92,
   });
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.055, 12, 10), mat);
+  const mesh = new THREE.Mesh(BULB_GEO, mat);
   mesh.userData['baseEmissive'] = 0.12;
   return mesh;
 }
@@ -28,7 +38,7 @@ export function createLedPair(id: string): THREE.Group {
   group.userData['ledId'] = id;
 
   const bar = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.012, 0.012, 0.22, 8),
+    BAR_GEO,
     new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.55, roughness: 0.35 }),
   );
   bar.rotation.z = Math.PI / 2;
@@ -69,7 +79,7 @@ export function tickLedPair(group: THREE.Group, t: number, reducedMotion: boolea
   const mode = (group.userData['mode'] as LedMode) ?? 'off';
   const pulseUntil = (group.userData['pulseUntil'] as number) ?? 0;
   const pulsing = performance.now() < pulseUntil;
-  const wave = reducedMotion ? 1 : 0.72 + Math.sin(t * 7) * 0.28;
+  const wave = reducedMotion ? 1 : 0.72 + Math.sin(t * LED_PULSE_HZ * Math.PI * 2) * 0.28;
 
   const apply = (mesh: THREE.Mesh | undefined, on: boolean): void => {
     if (!mesh || !(mesh.material instanceof THREE.MeshStandardMaterial)) return;

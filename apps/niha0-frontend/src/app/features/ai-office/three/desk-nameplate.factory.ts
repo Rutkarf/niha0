@@ -3,6 +3,12 @@ import * as THREE from 'three';
 const LABEL_W = 320;
 const LABEL_H = 72;
 
+/** Échelle canvas = DPR réel plafonné à 2 (net sur Retina, borné en mémoire). */
+function labelScale(): number {
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  return Math.min(Math.max(dpr, 1), 2);
+}
+
 function wrapLine(text: string, maxChars: number): string {
   const clean = text.trim().replace(/\s+/g, ' ');
   if (clean.length <= maxChars) return clean;
@@ -17,11 +23,13 @@ function wrapLine(text: string, maxChars: number): string {
 }
 
 function drawCompactLabelCanvas(title: string, accentHex: string): HTMLCanvasElement | null {
+  const scale = labelScale();
   const canvas = document.createElement('canvas');
-  canvas.width = LABEL_W;
-  canvas.height = LABEL_H;
+  canvas.width = LABEL_W * scale;
+  canvas.height = LABEL_H * scale;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
+  ctx.scale(scale, scale);
 
   ctx.fillStyle = 'rgba(248, 250, 252, 0.94)';
   roundRect(ctx, 4, 4, LABEL_W - 8, LABEL_H - 8, 10);
@@ -75,6 +83,7 @@ export function createCompactDeskLabel(opts: DeskLabelOptions): THREE.Sprite | n
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
   texture.needsUpdate = true;
 
   const material = new THREE.SpriteMaterial({

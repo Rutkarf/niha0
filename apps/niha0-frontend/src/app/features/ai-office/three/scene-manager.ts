@@ -61,7 +61,10 @@ import { buildOfficeEnvironment } from './office-builder';
 import { accentForCode, getPalette } from './theme-palette';
 import {
   RENDER_PERF,
+  resolveAntialias,
+  resolveFpsLogInterval,
   resolvePixelRatio,
+  resolvePowerPreference,
   shouldDisableShadows,
   stripCastShadows,
 } from './render-performance';
@@ -331,6 +334,8 @@ export class OfficeSceneManager {
   private maxOrbitRadius = 48;
   private dragMoved = false;
   private pointerDownX = 0;
+  /** Hover différé : au plus un raycast par frame (F-05), dernière position. */
+  private pendingHover: { x: number; y: number } | null = null;
   private pointerDownY = 0;
 
   private hoveredAgentId: string | null = null;
@@ -372,9 +377,9 @@ export class OfficeSceneManager {
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: RENDER_PERF.antialias,
+        antialias: resolveAntialias(RENDER_PERF),
         alpha: false,
-        powerPreference: 'high-performance',
+        powerPreference: resolvePowerPreference(),
       });
       const gl = renderer.getContext();
       if (!gl) throw new Error('WebGL context unavailable');
@@ -2579,12 +2584,18 @@ export class OfficeSceneManager {
       });
     }
 
+    if (this.pendingHover) {
+      this.updateHoverFromPointer(this.pendingHover.x, this.pendingHover.y);
+      this.pendingHover = null;
+    }
+
     this.renderer.render(this.scene, this.camera);
 
-    if (RENDER_PERF.fpsLogIntervalFrames > 0) {
+    const fpsLogInterval = resolveFpsLogInterval();
+    if (fpsLogInterval > 0) {
       this.fpsAccumMs += dt * 1000;
       this.fpsFrameCount += 1;
-      if (this.fpsFrameCount >= RENDER_PERF.fpsLogIntervalFrames) {
+      if (this.fpsFrameCount >= fpsLogInterval) {
         const avgFps = (this.fpsFrameCount / this.fpsAccumMs) * 1000;
         console.debug(`[nihao-3d] avg FPS: ${avgFps.toFixed(1)}`);
         this.fpsFrameCount = 0;
@@ -2716,7 +2727,7 @@ export class OfficeSceneManager {
       }
       return;
     }
-    this.updateHoverFromPointer(e.clientX, e.clientY);
+    this.pendingHover = { x: e.clientX, y: e.clientY };
   }
 
   private handlePointerUp(): void {

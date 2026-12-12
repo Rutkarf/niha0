@@ -1,5 +1,15 @@
 import * as THREE from 'three';
 
+/** Géométries corps/yeux/membres partagées entre tous les avatars (F-04). */
+const BODY_GEO = new THREE.CapsuleGeometry(0.22, 0.38, 6, 12);
+const HEAD_GEO = new THREE.SphereGeometry(0.2, 20, 16);
+const EYE_GEO = new THREE.SphereGeometry(0.035, 10, 8);
+const LEG_GEO = new THREE.CapsuleGeometry(0.07, 0.18, 4, 8);
+const ARM_GEO = new THREE.CapsuleGeometry(0.055, 0.22, 4, 8);
+const VEST_BAND_GEO = new THREE.TorusGeometry(0.235, 0.075, 8, 20);
+const VEST_STRIPE_GEO = new THREE.TorusGeometry(0.245, 0.02, 6, 20);
+const VEST_PANEL_GEO = new THREE.BoxGeometry(0.3, 0.3, 0.05);
+
 function softMat(
   hex: string,
   opts: { roughness?: number; metalness?: number; emissive?: string; emissiveIntensity?: number } = {},
@@ -33,36 +43,33 @@ export function createCartoonAvatar(code: string, accentHex: string): THREE.Grou
   const skinMat = softMat(skin, { roughness: 0.72 });
   const darkMat = softMat('#243552', { roughness: 0.62 });
 
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.38, 6, 12), bodyMat);
+  const body = new THREE.Mesh(BODY_GEO, bodyMat);
   body.position.y = 0.72;
   body.castShadow = true;
   root.add(body);
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 20, 16), skinMat);
+  const head = new THREE.Mesh(HEAD_GEO, skinMat);
   head.position.y = 1.18;
   head.castShadow = true;
   root.add(head);
 
   const eyeMat = softMat('#152033');
-  const eyeGeo = new THREE.SphereGeometry(0.035, 10, 8);
-  const leftEye = new THREE.Mesh(eyeGeo, eyeMat);
+  const leftEye = new THREE.Mesh(EYE_GEO, eyeMat);
   leftEye.position.set(-0.07, 1.2, 0.16);
-  const rightEye = new THREE.Mesh(eyeGeo, eyeMat);
+  const rightEye = new THREE.Mesh(EYE_GEO, eyeMat);
   rightEye.position.set(0.07, 1.2, 0.16);
   root.add(leftEye, rightEye);
 
-  const legGeo = new THREE.CapsuleGeometry(0.07, 0.18, 4, 8);
-  const leftLeg = new THREE.Mesh(legGeo, darkMat);
+  const leftLeg = new THREE.Mesh(LEG_GEO, darkMat);
   leftLeg.position.set(-0.1, 0.28, 0);
-  const rightLeg = new THREE.Mesh(legGeo, darkMat);
+  const rightLeg = new THREE.Mesh(LEG_GEO, darkMat);
   rightLeg.position.set(0.1, 0.28, 0);
   root.add(leftLeg, rightLeg);
 
-  const armGeo = new THREE.CapsuleGeometry(0.055, 0.22, 4, 8);
-  const leftArm = new THREE.Mesh(armGeo, bodyMat);
+  const leftArm = new THREE.Mesh(ARM_GEO, bodyMat);
   leftArm.position.set(-0.3, 0.78, 0);
   leftArm.rotation.z = 0.25;
-  const rightArm = new THREE.Mesh(armGeo, bodyMat);
+  const rightArm = new THREE.Mesh(ARM_GEO, bodyMat);
   rightArm.position.set(0.3, 0.78, 0);
   rightArm.rotation.z = -0.25;
   root.add(leftArm, rightArm);
@@ -101,16 +108,16 @@ function addAccessory(root: THREE.Group, code: string, accentHex: string): void 
   // comme les workers en « yellow vest » de la vidéo — on les reconnaît au premier coup d'œil.
   if (/^R\d+A\d+$/.test(code)) {
     const vestMat = softMat('#FACC15', { emissive: '#EAB308', emissiveIntensity: 0.45, roughness: 0.5 });
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.235, 0.075, 8, 20), vestMat);
+    const band = new THREE.Mesh(VEST_BAND_GEO, vestMat);
     band.rotation.x = Math.PI / 2;
     band.position.y = 0.72;
     const stripe = new THREE.Mesh(
-      new THREE.TorusGeometry(0.245, 0.02, 6, 20),
+      VEST_STRIPE_GEO,
       softMat('#E2E8F0', { emissive: '#CBD5E1', emissiveIntensity: 0.35, metalness: 0.5 }),
     );
     stripe.rotation.x = Math.PI / 2;
     stripe.position.y = 0.64;
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.05), vestMat);
+    const panel = new THREE.Mesh(VEST_PANEL_GEO, vestMat);
     panel.position.set(0, 0.74, 0.19);
     panel.rotation.x = 0.12;
     root.add(band, stripe, panel);

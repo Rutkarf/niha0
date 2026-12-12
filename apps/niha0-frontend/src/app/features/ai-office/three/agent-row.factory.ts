@@ -79,7 +79,7 @@ export function createAgentRowDesks(
     if (hoverLabel) desk.add(hoverLabel);
 
     const avatar = createCartoonAvatar(code, accent);
-    avatar.scale.setScalar(0.82);
+    avatar.scale.setScalar(0.86);
     avatar.userData['type'] = 'row-desk';
     avatar.userData['rowId'] = row.rowId;
     avatar.userData['deskIndex'] = col;
@@ -189,7 +189,7 @@ export function createChiefDesk(
   group.add(desk);
 
   const avatar = createCartoonAvatar(code, chiefAccent);
-  avatar.scale.setScalar(0.9);
+  avatar.scale.setScalar(0.86);
   avatar.userData['type'] = 'chief';
   avatar.userData['rowId'] = row.rowId;
   attachSeatedAvatar(desk, avatar);
