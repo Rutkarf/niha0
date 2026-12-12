@@ -4,6 +4,7 @@ import {
   computed,
   ElementRef,
   inject,
+  OnDestroy,
   OnInit,
   signal,
   viewChild,
@@ -15,6 +16,8 @@ import { EmptyStateComponent } from '../../shared/ui/empty-state/empty-state.com
 import { SkeletonComponent } from '../../shared/ui/skeleton/skeleton.component';
 import { ToastService } from '../../shared/ui/toast/toast.service';
 import { mapHttpError } from '../../core/api/http-error.util';
+import { Niha0JarvisService } from '../../core/jarvis/niha0-jarvis.service';
+import { agentToJarvisRef, isJarvisChatCommand } from '../../core/jarvis/niha0-jarvis';
 
 type RailSection = 'home' | 'agents' | 'rag' | 'pinned';
 type ThreadFilter = 'all' | 'agents' | 'direct';
@@ -232,12 +235,12 @@ function initials(name: string): string {
                     <article class="message-row" [class.mine]="m.role === 'user'" [class.theirs]="m.role !== 'user'">
                       @if (m.role !== 'user') {
                         <div class="msg-avatar" [style.background]="threadGradient(thread)">
-                          {{ assistantInitials() }}
+                          {{ isJarvisMessage(m) ? 'J' : assistantInitials() }}
                         </div>
                       }
                       <div class="bubble-wrap">
                         <header class="bubble-head">
-                          <span class="sender">{{ roleLabel(m.role) }}</span>
+                          <span class="sender">{{ isJarvisMessage(m) ? 'Jarvis' : roleLabel(m.role) }}</span>
                           @if (m.createdAt) {
                             <time>{{ m.createdAt | date: 'HH:mm' }}</time>
                           }
@@ -942,9 +945,10 @@ function initials(name: string): string {
     }
   `],
 })
-export class ChatPage implements OnInit {
+export class ChatPage implements OnInit, OnDestroy {
   private readonly api = inject(ApiService);
   private readonly toast = inject(ToastService);
+  private readonly jarvis = inject(Niha0JarvisService);
   private readonly msgScroll = viewChild<ElementRef<HTMLElement>>('msgScroll');
 
   readonly railItems = RAIL_ITEMS;
@@ -1046,6 +1050,20 @@ export class ChatPage implements OnInit {
   });
 
   ngOnInit(): void {
+    // Jarvis dans le tchat assistant : « Jarvis, bilan » répond en local.
+    this.jarvis.attach({
+      agents: () => this.agents().map(agentToJarvisRef),
+      focusAgent: (code) => {
+        const agent = this.agents().find((a) => a.code === code);
+        if (agent) this.focusAgent(agent.id);
+      },
+      currentAgentCode: () => {
+        const thread = this.selectedThread();
+        return thread?.agentId
+          ? (this.agents().find((a) => a.id === thread.agentId)?.code ?? null)
+          : null;
+      },
+    });
     this.api.getAgents().subscribe({
       next: (list) => {
         this.agents.set(list);
@@ -1058,6 +1076,10 @@ export class ChatPage implements OnInit {
       error: () => this.ragStats.set(null),
     });
     this.reloadThreads();
+  }
+
+  ngOnDestroy(): void {
+    this.jarvis.detach();
   }
 
   selectRail(section: RailSection): void {
@@ -1135,8 +1157,18 @@ export class ChatPage implements OnInit {
     return role;
   }
 
+  /** Vrai pour les réponses locales de Jarvis (metadataJson {jarvis:true}). */
+  isJarvisMessage(m: ChatMessage): boolean {
+    if (!m.metadataJson) return false;
+    try {
+      return (JSON.parse(m.metadataJson) as { jarvis?: boolean }).jarvis === true;
+    } catch {
+      return false;
+    }
+  }
+
   metaBadge(m: ChatMessage): { label: string; demo: boolean } | null {
-    if (m.role !== 'assistant' || !m.metadataJson) return null;
+    if (m.role !== 'assistant' || !m.metadataJson || this.isJarvisMessage(m)) return null;
     try {
       const meta = JSON.parse(m.metadataJson) as { provider?: string; rag?: boolean; ragHits?: number; demo?: boolean };
       const parts: string[] = [];
@@ -1201,8 +1233,45 @@ export class ChatPage implements OnInit {
   send(): void {
     const id = this.selectedId();
     if (!id || !this.draft.trim()) return;
-    this.sending.set(true);
     const content = this.draft.trim();
+
+    // « Jarvis, … » : Jarvis répond localement dans le fil, sans appel API —
+    // l'assistant du fil garde ses réponses backend pour les autres messages.
+    if (isJarvisChatCommand(content)) {
+      this.draft = '';
+      const now = new Date().toISOString();
+      this.messages.update((list) => [
+        ...list,
+        {
+          id: `local-jarvis-user-${crypto.randomUUID()}`,
+          organizationId: '',
+          threadId: id,
+          role: 'user',
+          content,
+          createdAt: now,
+        },
+      ]);
+      this.scrollToBottom();
+      void this.jarvis.hear(content, { speak: false }).then((reply) => {
+        if (!reply) return;
+        this.messages.update((list) => [
+          ...list,
+          {
+            id: `local-jarvis-${crypto.randomUUID()}`,
+            organizationId: '',
+            threadId: id,
+            role: 'assistant',
+            content: reply,
+            metadataJson: JSON.stringify({ jarvis: true }),
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+        this.scrollToBottom();
+      });
+      return;
+    }
+
+    this.sending.set(true);
     this.api.postChatMessage(id, content).subscribe({
       next: (res) => {
         this.sending.set(false);

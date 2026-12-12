@@ -48,3 +48,20 @@ export { createChiefPlatform } from './row-platform.factory';
 export { createLedPair, setLedMode, pulseLeds } from './led.factory';
 export { createTotemAnimal } from './totem.factory';
 export { createMezzanine } from './mezzanine.factory';
+export { createLivingOffice, createTownHallTable } from './village-life.factory';
+export type { LivingOfficeRuntime } from './village-life.factory';
+export {
+  CHIEF_OF_STAFF_SCENIC_ID,
+  PLAYER_START,
+  TOWN_HALL_TABLE,
+  VILLAGE_GUARDRAIL_LINE,
+  chiefOfStaffLine,
+  circleHitsBox,
+  directorTalkLine,
+  dispatchTaskForRow,
+  isDoubleTap,
+  nearestPoint,
+  townHallSeatForRow,
+  workerTalkLine,
+} from './village-behaviour';
+export type { DispatchTask, TownHallSeat } from './village-behaviour';

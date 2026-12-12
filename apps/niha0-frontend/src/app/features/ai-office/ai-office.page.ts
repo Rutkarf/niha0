@@ -38,7 +38,9 @@ import type { CeoOfficeOptions } from './three/desk.factory';
 import type { SceneTooltipPayload } from './three/interaction-feedback';
 import { loadScenePreset } from './three/scene-presets';
 import { companyLabel, normalizeCompanyName } from '../../core/tenancy/company-label';
-import { NIHAO_ROW_LAYOUTS } from './config/row-layout';
+import { NIHAO_ROW_LAYOUTS, rowDeskCode } from './config/row-layout';
+import { Niha0JarvisService } from '../../core/jarvis/niha0-jarvis.service';
+import { agentToJarvisRef, type JarvisAgentRef } from '../../core/jarvis/niha0-jarvis';
 import type { RowDeskSelection } from './models/row-config.model';
 
 const DESK_CODES = [
@@ -953,6 +955,7 @@ export class AiOfficePage implements OnInit, OnDestroy {
   readonly workspace = inject(ProfessionalWorkspaceService);
   private readonly authUser = inject(AuthService);
   private readonly ceoApproval = inject(CeoApprovalService);
+  private readonly jarvis = inject(Niha0JarvisService);
 
   readonly loading = signal(true);
   readonly loadingLong = signal(false);
@@ -1123,6 +1126,15 @@ export class AiOfficePage implements OnInit, OnDestroy {
       }),
     );
 
+    // Jarvis : cerceaux sur chaque agent/assistant, Alt+J global.
+    this.jarvis.attach({
+      agents: () => this.jarvisPortAgents(),
+      focusAgent: (code) => this.jarvisFocusAgent(code),
+      currentAgentCode: () =>
+        this.selectedAgent()?.code ?? this.selectedRowDesk()?.id ?? (this.ceoPanelOpen() ? 'ceo' : null),
+    });
+    this.jarvis.bindToggleKey();
+
     this.startLoadingTimer();
     this.fetchAgents();
     this.api.getAgentEngine().subscribe({
@@ -1159,6 +1171,7 @@ export class AiOfficePage implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.jarvis.detach();
     this.subs.unsubscribe();
     this.clearLoadingTimer();
     for (const t of this.toastTimers.values()) clearTimeout(t);
@@ -1198,6 +1211,69 @@ export class AiOfficePage implements OnInit, OnDestroy {
     localStorage.setItem(ONBOARD_KEY, '1');
     this.showOnboarding.set(false);
     this.restoreCanvasFocus();
+  }
+
+  /** Catalogue Jarvis : agents API + bureaux Nihao + chefs + CEO. */
+  private jarvisPortAgents(): JarvisAgentRef[] {
+    const rowRefs: JarvisAgentRef[] = NIHAO_ROW_LAYOUTS.flatMap((row) => [
+      ...row.agents.map((pos, col) => ({
+        code: rowDeskCode(row.rowId, col),
+        name: pos.title?.trim() || `Bureau R${row.rowId}A${col + 1}`,
+        domain: row.role,
+        description: '',
+        mission: '',
+        status: 'AVAILABLE',
+      })),
+      {
+        code: `CHIEF-R${row.rowId}`,
+        name: row.chief.title,
+        domain: row.role,
+        description: '',
+        mission: '',
+        status: 'AVAILABLE',
+      },
+    ]);
+    return [
+      ...this.agents().map(agentToJarvisRef),
+      ...rowRefs,
+      { code: 'ceo', name: 'CEO', domain: 'Direction', description: '', mission: '', status: 'AVAILABLE' },
+    ];
+  }
+
+  private jarvisFocusAgent(code: string): void {
+    const agent = this.agents().find((a) => a.code === code);
+    if (agent) {
+      this.sceneManager?.focusAgent(code);
+      this.selectAgent(agent);
+      return;
+    }
+    if (/^R\d+A\d+$/.test(code)) {
+      this.selectRowDesk(code);
+      return;
+    }
+    const chief = /^CHIEF-R(\d+)$/.exec(code);
+    if (chief) {
+      this.selectChiefRow(Number(chief[1]));
+      return;
+    }
+    if (code === 'ceo') {
+      this.openCeoPanel();
+    }
+  }
+
+  private jarvisLabelFor(scopedId: string): string {
+    const agent = this.agents().find((a) => a.code === scopedId || a.id === scopedId);
+    if (agent) return agent.name;
+    const rowMatch = /^R(\d+)A(\d+)$/.exec(scopedId);
+    if (rowMatch) {
+      const row = NIHAO_ROW_LAYOUTS.find((r) => r.rowId === Number(rowMatch[1]));
+      return row?.agents[Number(rowMatch[2]) - 1]?.title?.trim() || scopedId;
+    }
+    const chief = /^CHIEF-R(\d+)$/.exec(scopedId);
+    if (chief) {
+      return NIHAO_ROW_LAYOUTS.find((r) => r.rowId === Number(chief[1]))?.chief.title ?? scopedId;
+    }
+    return scopedId === 'ceo' ? 'CEO' : scopedId;
   }
 
   selectAgent(agent: Agent): void {
@@ -1481,6 +1557,9 @@ export class AiOfficePage implements OnInit, OnDestroy {
         if (kind === 'row-desk' && id) {
           this.selectRowDesk(id);
         }
+      });
+      this.sceneManager.onJarvisHoop((scopedId) => {
+        this.jarvis.activateFromClick(scopedId, this.jarvisLabelFor(scopedId));
       });
       this.sceneManager.onFocusChange((kind, id) => {
         if (kind === 'library' && id) {

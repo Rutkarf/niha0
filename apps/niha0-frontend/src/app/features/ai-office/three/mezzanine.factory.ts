@@ -3,6 +3,7 @@ import { createCartoonAvatar } from './avatar.factory';
 import { createGlassMaterial, createGoldFrameMaterial } from './glass.material';
 import { MEZZANINE, MEZZANINE_ASSISTANTS } from './layout';
 import { createLedPair } from './led.factory';
+import { createJarvisHoop } from './jarvis-hoop.factory';
 import type { ScenePalette, SceneTheme } from './types';
 
 function mat(
@@ -121,6 +122,8 @@ export interface ScenicRuntime {
   group: THREE.Group;
   avatar: THREE.Group;
   leds: THREE.Group;
+  /** Auréole Jarvis autour de la tête de l'assistant (spin SceneManager). */
+  jarvisHoop?: THREE.Group;
 }
 
 export function createMezzanineAssistants(
@@ -164,6 +167,9 @@ export function createMezzanineAssistants(
     leds.position.set(0, 1.52, 0.22);
     group.add(leds);
 
+    const jarvisHoop = createJarvisHoop(def.id, def.accent);
+    avatar.add(jarvisHoop);
+
     const hit = new THREE.Mesh(
       new THREE.BoxGeometry(1.1, 2.0, 1.0),
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
@@ -174,6 +180,6 @@ export function createMezzanineAssistants(
     hit.userData['skipBounds'] = true;
     group.add(hit);
 
-    return { id: def.id, name: def.name, role: def.role, group, avatar, leds };
+    return { id: def.id, name: def.name, role: def.role, group, avatar, leds, jarvisHoop };
   });
 }

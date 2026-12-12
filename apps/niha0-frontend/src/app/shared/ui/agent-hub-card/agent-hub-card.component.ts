@@ -1,6 +1,7 @@
-import { Component, Input } from '@angular/core';
+import { Component, Input, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { Agent } from '../../../core/api/api.models';
+import { Niha0JarvisService } from '../../../core/jarvis/niha0-jarvis.service';
 import { StatusBadgeComponent } from '../status-badge/status-badge.component';
 import { AgentOfficeLinkComponent } from '../agent-office-link/agent-office-link.component';
 
@@ -28,6 +29,15 @@ import { AgentOfficeLinkComponent } from '../agent-office-link/agent-office-link
                 <a class="btn btn-primary btn-sm" routerLink="/app/ai-office" [queryParams]="{ agent: officeQuery }">Bureau 3D</a>
               }
               <a class="btn btn-ghost btn-sm" routerLink="/app/ai-center">AI Center</a>
+              <button
+                type="button"
+                class="jarvis-hoop-btn"
+                (click)="activateJarvis($event)"
+                [attr.aria-label]="'Activer Jarvis pour l’agent ' + agent.name"
+                title="Jarvis — cliquer pour activer"
+              >
+                J
+              </button>
             </div>
           </div>
           @if (agent.mission || agent.description) {
@@ -64,6 +74,15 @@ import { AgentOfficeLinkComponent } from '../agent-office-link/agent-office-link
             <a class="btn btn-primary" routerLink="/app/ai-office" [queryParams]="{ agent: officeQuery }">Bureau 3D</a>
           }
           <a class="btn btn-ghost" routerLink="/app/ai-center">AI Center</a>
+          <button
+            type="button"
+            class="jarvis-hoop-btn"
+            (click)="activateJarvis($event)"
+            [attr.aria-label]="'Activer Jarvis pour l’agent ' + agent.name"
+            title="Jarvis — cliquer pour activer"
+          >
+            J
+          </button>
         </div>
       }
     </section>
@@ -192,6 +211,27 @@ import { AgentOfficeLinkComponent } from '../agent-office-link/agent-office-link
 
     .actions ::ng-deep .ao-link { margin-top: 0; }
 
+    /* Cerceau Jarvis : anneau cliquable qui scope + active Jarvis sur l'agent. */
+    .jarvis-hoop-btn {
+      min-width: 2rem;
+      height: 2rem;
+      padding: 0 0.5rem;
+      border-radius: 999px;
+      border: 2px solid #c9a227;
+      box-shadow: 0 0 0 3px rgba(201, 162, 39, 0.25);
+      background: transparent;
+      color: inherit;
+      font-weight: 700;
+      font-size: 0.8rem;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .jarvis-hoop-btn:hover,
+    .jarvis-hoop-btn:focus-visible {
+      box-shadow: 0 0 0 5px rgba(201, 162, 39, 0.35);
+    }
+
     @media (max-width: 720px) {
       .agent-head-line .actions {
         margin-left: 0;
@@ -201,6 +241,8 @@ import { AgentOfficeLinkComponent } from '../agent-office-link/agent-office-link
   `,
 })
 export class AgentHubCardComponent {
+  private readonly jarvis = inject(Niha0JarvisService);
+
   @Input({ required: true }) agent!: Agent;
   @Input({ required: true }) officeQuery!: string;
   @Input() sectionLabel = 'Agent dédié';
@@ -208,4 +250,11 @@ export class AgentHubCardComponent {
   @Input() compact = false;
   @Input() showOfficeLink = false;
   @Input() officeLinkLabel = '';
+
+  /** Clic cerceau : Jarvis se scope sur cet agent et bascule l'écoute. */
+  activateJarvis(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.jarvis.activateFromClick(this.agent.code, this.agent.name);
+  }
 }

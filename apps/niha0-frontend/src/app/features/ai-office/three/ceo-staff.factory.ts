@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createCartoonAvatar } from './avatar.factory';
 import { CEO_STAFF, type ScenicAssistantDef } from './layout';
 import { createLedPair, setLedMode } from './led.factory';
+import { createJarvisHoop } from './jarvis-hoop.factory';
 import type { ScenicRuntime } from './mezzanine.factory';
 import type { ScenePalette } from './types';
 
@@ -51,6 +52,7 @@ function buildStaff(def: ScenicAssistantDef, palette: ScenePalette): ScenicRunti
   );
   rug.rotation.x = -Math.PI / 2;
   rug.position.y = 0.02;
+  rug.name = 'staff-rug';
   group.add(rug);
 
   const stand = new THREE.Mesh(
@@ -58,6 +60,7 @@ function buildStaff(def: ScenicAssistantDef, palette: ScenePalette): ScenicRunti
     mat(palette.wood, { roughness: 0.62, metalness: 0.08 }),
   );
   stand.position.y = 0.04;
+  stand.name = 'staff-stand';
   group.add(stand);
 
   const avatar = createCartoonAvatar(def.code, def.accent);
@@ -73,6 +76,9 @@ function buildStaff(def: ScenicAssistantDef, palette: ScenePalette): ScenicRunti
   group.add(leds);
   setLedMode(leds, 'green');
 
+  const jarvisHoop = createJarvisHoop(def.id, def.accent);
+  avatar.add(jarvisHoop);
+
   const hit = new THREE.Mesh(
     new THREE.BoxGeometry(1.0, 2.0, 1.0),
     new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
@@ -83,5 +89,5 @@ function buildStaff(def: ScenicAssistantDef, palette: ScenePalette): ScenicRunti
   hit.userData['skipBounds'] = true;
   group.add(hit);
 
-  return { id: def.id, name: def.name, role: def.role, group, avatar, leds };
+  return { id: def.id, name: def.name, role: def.role, group, avatar, leds, jarvisHoop };
 }

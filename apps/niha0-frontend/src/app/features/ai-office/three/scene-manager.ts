@@ -15,7 +15,7 @@ import {
   initializeRoomCamera,
   type RoomCameraFraming,
 } from './camera-framing';
-import { createCartoonAvatar } from './avatar.factory';
+import { attachChiefPhone, createCartoonAvatar } from './avatar.factory';
 import { createAgentDesk, createCeoOffice, type CeoOfficeOptions } from './desk.factory';
 import { updateCeoAvatarVisuals } from './ceo-avatar.factory';
 import {
@@ -28,16 +28,19 @@ import { createCeoStaffAssistants } from './ceo-staff.factory';
 import { createCentralizers, tickCentralizer, type CentralizerRuntime } from './centralizer.factory';
 import {
   AISLE_X,
+  CENTRALIZERS,
   CEO_POS as CEO_LAYOUT,
   DESK_BY_CODE,
   DESK_POSITIONS,
+  ROOM,
   TOTEM_ANIMALS,
 } from './layout';
 import { createLedPair, pulseLeds, setLedMode, tickLedPair } from './led.factory';
 import type { ScenicRuntime } from './mezzanine.factory';
-import { NIHAO_ROW_LAYOUTS, resolveRowDeskCode } from '../config/row-layout';
+import { CHIEF_PLATFORM, NIHAO_ROW_LAYOUTS, resolveRowDeskCode, rowDeskCode } from '../config/row-layout';
 import { buildNihaoLedLayout, ledModeForAgentStatus, type NihaoLedSnapshot } from '../config/agent-desk-led';
 import { createAgentRowDesks, createChiefDesk, isChiefDeskFacingRow, type RowAgentRuntime } from './agent-row.factory';
+import { createJarvisHoop } from './jarvis-hoop.factory';
 import { setDeskLabelVisible } from './desk-nameplate.factory';
 import { createChiefPlatform } from './row-platform.factory';
 import { createTotemAnimal, tickTotem } from './totem.factory';
@@ -70,7 +73,28 @@ import {
   doorObstacleActive,
   segmentCrossesObstacle,
   type DoorAccessState,
+  type NavigationObstacle,
 } from './navigation.types';
+import {
+  createTownHallTable,
+  type LivingOfficeRuntime,
+} from './village-life.factory';
+import {
+  CHIEF_OF_STAFF_COUNCIL_SPOT,
+  CHIEF_OF_STAFF_SCENIC_ID,
+  PLAYER_START,
+  TOWN_HALL_TABLE,
+  VILLAGE_GUARDRAIL_LINE,
+  chiefOfStaffLine,
+  circleHitsBox,
+  directorTalkLine,
+  dispatchTaskForRow,
+  isDoubleTap,
+  nearestPoint,
+  townHallSeatForRow,
+  workerTalkLine,
+  type DispatchTask,
+} from './village-behaviour';
 import { activeDoorObstacles, findPath } from './pathfinding';
 import {
   createSpeechBubble,
@@ -131,7 +155,85 @@ interface LibraryRuntime {
   group: THREE.Group;
 }
 
-type PickKind = 'agent' | 'library' | 'ceo' | 'bell' | 'scenic' | 'centralizer' | 'totem' | 'row-desk';
+interface AvatarParts {
+  head?: THREE.Object3D;
+  body?: THREE.Object3D;
+  leftArm?: THREE.Object3D;
+  rightArm?: THREE.Object3D;
+  leftLeg?: THREE.Object3D;
+  rightLeg?: THREE.Object3D;
+}
+
+function avatarParts(avatar: THREE.Object3D): AvatarParts {
+  return (avatar.userData['parts'] as AvatarParts | undefined) ?? {};
+}
+
+/** Marcheur « village » : un avatar assis détaché de son bureau, qui marche puis se rassoit. */
+interface VillageWalker {
+  avatar: THREE.Group;
+  seatParent: THREE.Object3D;
+  seatPos: THREE.Vector3;
+  seatRotY: number;
+  seatScale: number;
+  path: THREE.Vector3[];
+  seg: number;
+  speed: number;
+  phase: number;
+  mode: 'report-out' | 'report-return' | 'meeting-out' | 'meeting-return' | 'dispatch-out' | 'dispatch-return' | 'at-meeting';
+  rowId: number;
+  startAt: number;
+  pauseUntil: number;
+  finalRotY?: number;
+  onArrive?: (walker: VillageWalker) => void;
+  afterPause?: (walker: VillageWalker) => void;
+}
+
+/** Bulle de dialogue du village (« talk to everyone »), suivie sur sa cible. */
+interface VillageBubble {
+  sprite: THREE.Sprite;
+  target: THREE.Object3D;
+  color: string;
+  until: number;
+  yOffset: number;
+  fading: boolean;
+}
+
+/** Flux de tâche du chef d'état-major : appel → directeur → ouvrier → rapport. */
+interface VillageDispatch {
+  rowId: number;
+  chief: ScenicRuntime;
+  worker: RowAgentRuntime;
+  task: DispatchTask;
+  phase: 'calling' | 'directing' | 'working' | 'reporting';
+  phaseUntil: number;
+  walker: VillageWalker | null;
+}
+
+interface VillageTalkCandidate {
+  id: string;
+  kind: 'chief-of-staff' | 'director' | 'worker' | 'staff';
+  x: number;
+  z: number;
+  label: string;
+  department: string;
+  accent: string;
+  avatar: THREE.Group;
+  leds: THREE.Group | null;
+}
+
+function wrapAngle(a: number): number {
+  let r = a % (Math.PI * 2);
+  if (r > Math.PI) r -= Math.PI * 2;
+  if (r < -Math.PI) r += Math.PI * 2;
+  return r;
+}
+
+function lerpAngle(current: number, target: number, t: number): number {
+  return current + wrapAngle(target - current) * Math.min(1, Math.max(0, t));
+}
+
+type PickKind = 'agent' | 'library' | 'ceo' | 'bell' | 'scenic' | 'centralizer' | 'totem' | 'row-desk' | 'player' | 'jarvis-hoop';
+type JarvisHoopCallback = (scopedId: string) => void;
 type SelectKind = 'agent' | 'ceo' | 'library' | 'bell' | 'row-desk';
 type SelectCallback = (kind: SelectKind, id?: string) => void;
 type ApprovalSceneCallback = (event: 'agent-moving' | 'agent-at-door' | 'bell-click', agentId?: string) => void;
@@ -164,6 +266,8 @@ export class OfficeSceneManager {
   private hoveredCeo = false;
   private bellRingUntil = 0;
   private selectCb: SelectCallback | null = null;
+  private jarvisCb: JarvisHoopCallback | null = null;
+  private ceoJarvisHoop: THREE.Group | null = null;
   private approvalCb: ApprovalSceneCallback | null = null;
   private focusCb: SelectCallback | null = null;
   private tooltipCb: TooltipCallback | null = null;
@@ -178,6 +282,41 @@ export class OfficeSceneManager {
   private rebuilding = false;
   private bubblesEnabled = true;
   private ceoOptions: CeoOfficeOptions = {};
+
+  // --- Village (canvas) : joueur, chef d'état-major, marcheurs, conseil ---
+  private livingOffice: LivingOfficeRuntime | null = null;
+  private playerGroup: THREE.Group | null = null;
+  private playerAvatar: THREE.Group | null = null;
+  private playerRing: THREE.Mesh | null = null;
+  private playerFacing = Math.PI / 2;
+  private playerPhase = 0;
+  private villageActive = false;
+  private villageNow = 0;
+  private readonly villageKeys = new Set<string>();
+  private lastTalkKeyAt = 0;
+  private walkers: VillageWalker[] = [];
+  private villageBubbles: VillageBubble[] = [];
+  private memberDeskObstacles: NavigationObstacle[] = [];
+  private playerObstacles: NavigationObstacle[] = [];
+  private townHallTable: THREE.Group | null = null;
+  private chiefOfStaff: ScenicRuntime | null = null;
+  private chiefPostHidden = false;
+  private chiefPhoneRaisedUntil = 0;
+  private chiefFollowPath: THREE.Vector3[] | null = null;
+  private chiefFollowSeg = 0;
+  private chiefFollowPhase = 0;
+  private chiefFollowReplanAt = 0;
+  private meetingActive = false;
+  private meetingArrived = 0;
+  private dispatch: VillageDispatch | null = null;
+  private dispatchCycle = 0;
+  private reportCursor = 0;
+  private nextReportAt = 16;
+  private headLook: { avatar: THREE.Group; baseRotY: number; until: number } | null = null;
+  private passiveLookAt = 0;
+  private readonly tmpV = new THREE.Vector3();
+  private readonly tmpV2 = new THREE.Vector3();
+  private readonly tmpQ = new THREE.Quaternion();
 
   private yaw = 0;
   private targetYaw = 0;
@@ -211,6 +350,11 @@ export class OfficeSceneManager {
   private readonly onVisibility = () => {
     if (!document.hidden) this.clock.getDelta();
   };
+  private readonly onVillageKeyDown = (e: KeyboardEvent) => this.handleVillageKeyDown(e);
+  private readonly onVillageKeyUp = (e: KeyboardEvent) => {
+    this.villageKeys.delete(e.key.toLowerCase());
+  };
+  private readonly onVillageBlur = () => this.villageKeys.clear();
 
   constructor(host: HTMLElement) {
     this.host = host;
@@ -267,7 +411,7 @@ export class OfficeSceneManager {
     this.camera.position.set(Math.sin(this.yaw) * this.orbitRadius, this.orbitHeight, Math.cos(this.yaw) * this.orbitRadius);
     this.camera.lookAt(this.lookAtCurrent);
 
-    buildOfficeEnvironment(this.scene, this.palette, this.theme);
+    this.livingOffice = buildOfficeEnvironment(this.scene, this.palette, this.theme);
     this.spawnCeo();
     this.spawnAgents(agents);
     this.spawnLibraries();
@@ -277,6 +421,9 @@ export class OfficeSceneManager {
       this.renderer.setClearColor(this.palette.bg);
     }
 
+    window.addEventListener('keydown', this.onVillageKeyDown);
+    window.addEventListener('keyup', this.onVillageKeyUp);
+    window.addEventListener('blur', this.onVillageBlur);
     this.host.addEventListener('pointerdown', this.onPointerDown);
     this.host.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
@@ -285,7 +432,7 @@ export class OfficeSceneManager {
     renderer.domElement.setAttribute('role', 'application');
     renderer.domElement.setAttribute(
       'aria-label',
-      'AI Office 3D — orbit souris, molette pour zoomer, flèches pour naviguer, Entrée pour sélectionner',
+      'AI Office 3D — orbit souris, molette pour zoomer, flèches pour naviguer, Entrée pour sélectionner. ZQSD ou WASD pour marcher, Maj pour courir, T pour parler, double-T pour appeler le chef d\'état-major, R pour réunir le conseil',
     );
 
     this.setupOrbitControls(renderer);
@@ -369,6 +516,11 @@ export class OfficeSceneManager {
 
   onApprovalEvent(cb: ApprovalSceneCallback): void {
     this.approvalCb = cb;
+  }
+
+  /** Clic sur l'auréole Jarvis d'un agent/assistant : la page scope Jarvis dessus. */
+  onJarvisHoop(cb: JarvisHoopCallback): void {
+    this.jarvisCb = cb;
   }
 
   syncAgentStates(agents: AgentDeskConfig[]): void {
@@ -596,6 +748,106 @@ export class OfficeSceneManager {
         this.syncBubblesForAgent(runtime);
       }
     }
+    if (!enabled) this.clearVillageBubbles();
+  }
+
+  /**
+   * Confie une tâche au chef d'état-major : il téléphone au directeur de la
+   * prochaine équipe, qui la transmet à un ouvrier (gilet jaune), puis le
+   * rapport revient. Une tâche sur trois revient en validation CEO.
+   * Appelable depuis la page plus tard ; le clic sur le chef d'état-major
+   * dans le canvas déclenche la même chose.
+   */
+  dispatchTask(label?: string): void {
+    if (this.disposed || !this.scene || !this.chiefOfStaff) return;
+    if (this.dispatch) {
+      this.spawnVillageBubble(
+        this.chiefOfStaff.avatar,
+        'Une tâche est déjà en cours, patron.',
+        this.palette.gold,
+        3,
+      );
+      return;
+    }
+    const cycle = this.dispatchCycle;
+    this.dispatchCycle += 1;
+    const rowId = (cycle % 10) + 1;
+    const row = NIHAO_ROW_LAYOUTS[rowId - 1];
+    if (!row) return;
+    const chief = this.scenic.find((s) => s.id === `CHIEF-R${rowId}`);
+    if (!chief) return;
+    const candidates = this.rowAgents.filter(
+      (r) => r.rowId === rowId && !this.walkerForAvatar(r.avatar),
+    );
+    const worker = candidates[cycle % Math.max(1, candidates.length)] ?? this.rowAgents.find((r) => r.rowId === rowId);
+    if (!worker) return;
+    const task = dispatchTaskForRow(row.role, cycle, label);
+    this.dispatch = {
+      rowId,
+      chief,
+      worker,
+      task,
+      phase: 'calling',
+      phaseUntil: this.villageNow + 1.9,
+      walker: null,
+    };
+    this.chiefPhoneRaisedUntil = this.villageNow + 1.9;
+    this.villageActive = true;
+    pulseLeds(this.chiefOfStaff.leds, 2200);
+    this.spawnVillageBubble(
+      this.chiefOfStaff.avatar,
+      `J'appelle le directeur ${row.role}…`,
+      this.palette.gold,
+      2.2,
+    );
+  }
+
+  /** Réunit (« town hall ») ou disperse le conseil des 10 directeurs. */
+  toggleTownHallMeeting(): void {
+    if (this.disposed || !this.scene) return;
+    if (!this.meetingActive) {
+      this.startTownHallMeeting();
+    } else {
+      this.endTownHallMeeting();
+    }
+  }
+
+  townHallMeetingActive(): boolean {
+    return this.meetingActive;
+  }
+
+  /** Parle à la personne la plus proche de « Vous » (touche T de la vidéo). */
+  talkToNearest(): void {
+    if (this.disposed || !this.scene || !this.playerGroup) return;
+    const px = this.playerGroup.position.x;
+    const pz = this.playerGroup.position.z;
+    const people = this.villageTalkCandidates();
+    const nearest = nearestPoint(people, px, pz, 2.8);
+    if (!nearest) {
+      this.spawnVillageBubble(
+        this.playerAvatar ?? this.playerGroup,
+        "Approche-toi de quelqu'un, puis T.",
+        this.palette.gold,
+        3,
+      );
+      return;
+    }
+    let line: string;
+    if (nearest.kind === 'chief-of-staff') {
+      this.chiefPhoneRaisedUntil = this.villageNow + 1.3;
+      const directors = people.filter((p) => p.kind === 'director');
+      const nearDirector = nearestPoint(directors, px, pz, Number.MAX_SAFE_INTEGER);
+      line = chiefOfStaffLine(this.pendingApprovalCount(), nearDirector?.department ?? null);
+    } else if (nearest.kind === 'director') {
+      line = directorTalkLine(nearest.department, nearest.label);
+    } else if (nearest.kind === 'worker') {
+      line = workerTalkLine(nearest.label, `${nearest.id}-${nearest.label}`);
+    } else {
+      line = `${nearest.label} : à votre service, patron.`;
+    }
+    this.spawnVillageBubble(nearest.avatar, line, nearest.accent, 5);
+    this.triggerHeadLook(nearest.avatar, 3.5);
+    if (nearest.leds) pulseLeds(nearest.leds, 1600);
   }
 
   onSelect(cb: SelectCallback): void {
@@ -613,6 +865,10 @@ export class OfficeSceneManager {
   dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.animId);
+    window.removeEventListener('keydown', this.onVillageKeyDown);
+    window.removeEventListener('keyup', this.onVillageKeyUp);
+    window.removeEventListener('blur', this.onVillageBlur);
+    this.villageKeys.clear();
     this.host.removeEventListener('pointerdown', this.onPointerDown);
     this.host.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
@@ -633,6 +889,8 @@ export class OfficeSceneManager {
     this.camera = null;
     this.scene = null;
     this.selectCb = null;
+    this.jarvisCb = null;
+    this.ceoJarvisHoop = null;
     this.focusCb = null;
     this.approvalCb = null;
     this.emitTooltipHidden();
@@ -648,6 +906,22 @@ export class OfficeSceneManager {
     this.ceoAvatar = null;
     this.ceoOfficeState = null;
     this.rebuilding = false;
+    this.livingOffice = null;
+    this.playerGroup = null;
+    this.playerAvatar = null;
+    this.playerRing = null;
+    this.townHallTable = null;
+    this.chiefOfStaff = null;
+    this.chiefPostHidden = false;
+    this.chiefFollowPath = null;
+    this.walkers = [];
+    this.villageBubbles = [];
+    this.dispatch = null;
+    this.meetingActive = false;
+    this.meetingArrived = 0;
+    this.headLook = null;
+    this.memberDeskObstacles = [];
+    this.playerObstacles = [];
   }
 
   private rebuildSceneGraph(preserveCamera = false): void {
@@ -661,7 +935,7 @@ export class OfficeSceneManager {
 
       this.teardownSceneGraph();
       this.scene.background = new THREE.Color(this.palette.bg);
-      buildOfficeEnvironment(this.scene, this.palette, this.theme);
+      this.livingOffice = buildOfficeEnvironment(this.scene, this.palette, this.theme);
       this.spawnCeo();
       this.spawnAgents(configs);
       this.spawnLibraries();
@@ -725,6 +999,22 @@ export class OfficeSceneManager {
     this.ceoGroup = null;
     this.ceoDoorParts = null;
     this.ceoAvatar = null;
+    this.livingOffice = null;
+    this.playerGroup = null;
+    this.playerAvatar = null;
+    this.playerRing = null;
+    this.townHallTable = null;
+    this.chiefOfStaff = null;
+    this.chiefPostHidden = false;
+    this.chiefFollowPath = null;
+    this.walkers = [];
+    this.villageBubbles = [];
+    this.dispatch = null;
+    this.meetingActive = false;
+    this.meetingArrived = 0;
+    this.headLook = null;
+    this.memberDeskObstacles = [];
+    this.playerObstacles = [];
   }
 
   private spawnCeo(): void {
@@ -734,6 +1024,10 @@ export class OfficeSceneManager {
     this.ceoGroup.userData['type'] = 'ceo';
     this.ceoDoorParts = (this.ceoGroup.userData['doorParts'] as CeoDoorParts | undefined) ?? null;
     this.ceoAvatar = (this.ceoGroup.userData['ceoAvatar'] as THREE.Group | undefined) ?? null;
+    if (this.ceoAvatar) {
+      this.ceoJarvisHoop = createJarvisHoop('ceo', this.palette.gold);
+      this.ceoAvatar.add(this.ceoJarvisHoop);
+    }
     this.scene.add(this.ceoGroup);
   }
 
@@ -785,6 +1079,226 @@ export class OfficeSceneManager {
       this.totems.push(animal);
     }
     this.applyNihaoLeds();
+    this.spawnVillageWorld();
+  }
+
+  /** Village (vidéo) : table du conseil, « Vous », obstacles de marche. */
+  private spawnVillageWorld(): void {
+    if (!this.scene) return;
+    this.townHallTable = createTownHallTable(this.palette, this.theme);
+    this.scene.add(this.townHallTable);
+    this.buildVillageObstacles();
+    this.bindChiefOfStaff();
+    this.spawnPlayer();
+  }
+
+  private spawnPlayer(): void {
+    if (!this.scene) return;
+    const group = new THREE.Group();
+    group.name = 'village-player';
+    group.userData['type'] = 'player';
+
+    const avatar = createCartoonAvatar('YOU', this.palette.ceo);
+    avatar.userData['type'] = 'player';
+    avatar.userData['label'] = 'Vous';
+    avatar.userData['department'] = 'Chief Human Officer';
+    group.add(avatar);
+
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.34, 0.46, 36),
+      new THREE.MeshBasicMaterial({
+        color: this.palette.gold,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.03;
+    ring.name = 'player-ring';
+    group.add(ring);
+
+    const hit = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.55, 0.55, 2, 12),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
+    );
+    hit.position.y = 1;
+    hit.userData['type'] = 'player';
+    hit.userData['skipBounds'] = true;
+    group.add(hit);
+
+    group.position.set(PLAYER_START.x, 0, PLAYER_START.z);
+    group.rotation.y = this.playerFacing;
+    this.scene.add(group);
+    this.playerGroup = group;
+    this.playerAvatar = avatar;
+    this.playerRing = ring;
+
+    this.spawnVillageBubble(
+      avatar,
+      'ZQSD / WASD : marcher · T : parler',
+      this.palette.gold,
+      9,
+      2.05,
+    );
+  }
+
+  private bindChiefOfStaff(): void {
+    const chief = this.scenic.find((s) => s.id === CHIEF_OF_STAFF_SCENIC_ID);
+    if (!chief) return;
+    this.chiefOfStaff = chief;
+    attachChiefPhone(chief.avatar);
+  }
+
+  private buildVillageObstacles(): void {
+    this.memberDeskObstacles = [];
+    for (const row of NIHAO_ROW_LAYOUTS) {
+      row.agents.forEach((agent, idx) => {
+        this.memberDeskObstacles.push({
+          id: `desk-${rowDeskCode(row.rowId, idx)}`,
+          minX: agent.x - 0.85,
+          maxX: agent.x + 0.85,
+          minZ: agent.z - 0.85,
+          maxZ: agent.z + 0.85,
+          active: true,
+        });
+      });
+    }
+    const platform: NavigationObstacle = {
+      id: 'chief-platform',
+      minX: CHIEF_PLATFORM.x - CHIEF_PLATFORM.width / 2,
+      maxX: CHIEF_PLATFORM.x + CHIEF_PLATFORM.width / 2,
+      minZ: CHIEF_PLATFORM.z - CHIEF_PLATFORM.depth / 2,
+      maxZ: CHIEF_PLATFORM.z + CHIEF_PLATFORM.depth / 2,
+      active: true,
+    };
+    const ceoOffice: NavigationObstacle = {
+      id: 'ceo-office',
+      minX: -13,
+      maxX: -6.9,
+      minZ: -2.7,
+      maxZ: 2.7,
+      active: true,
+    };
+    const table: NavigationObstacle = {
+      id: 'town-hall-table',
+      minX: TOWN_HALL_TABLE.x - 0.95,
+      maxX: TOWN_HALL_TABLE.x + 0.95,
+      minZ: TOWN_HALL_TABLE.z - TOWN_HALL_TABLE.length / 2 - 0.2,
+      maxZ: TOWN_HALL_TABLE.z + TOWN_HALL_TABLE.length / 2 + 0.2,
+      active: true,
+    };
+    const fountain: NavigationObstacle = {
+      id: 'fountain',
+      minX: AISLE_X - 1.05,
+      maxX: AISLE_X + 1.05,
+      minZ: 8.6 - 1.05,
+      maxZ: 8.6 + 1.05,
+      active: true,
+    };
+    const hubs: NavigationObstacle[] = CENTRALIZERS.map((hub) => ({
+      id: `hub-${hub.id}`,
+      minX: hub.x - 0.75,
+      maxX: hub.x + 0.75,
+      minZ: hub.z - 0.75,
+      maxZ: hub.z + 0.75,
+      active: true,
+    }));
+    const libraries: NavigationObstacle[] = DATA_LIBRARIES.map((lib) => ({
+      id: `library-${lib.id}`,
+      minX: lib.position3D[0]! - 0.9,
+      maxX: lib.position3D[0]! + 0.9,
+      minZ: lib.position3D[2]! - 0.9,
+      maxZ: lib.position3D[2]! + 0.9,
+      active: true,
+    }));
+    this.playerObstacles = [
+      ...this.memberDeskObstacles,
+      platform,
+      ceoOffice,
+      table,
+      fountain,
+      ...hubs,
+      ...libraries,
+    ];
+  }
+
+  /** Obstacles A* pour un marcheur : bureaux membres (− exclus) + zones fixes choisies. */
+  private villageNavObstacles(opts: {
+    excludeDeskIds?: ReadonlySet<string>;
+    includePlatform?: boolean;
+    includeTable?: boolean;
+  }): NavigationObstacle[] {
+    const out: NavigationObstacle[] = [];
+    for (const o of this.memberDeskObstacles) {
+      if (opts.excludeDeskIds?.has(o.id)) continue;
+      out.push({ ...o, active: true });
+    }
+    for (const o of this.playerObstacles) {
+      if (o.id.startsWith('desk-')) continue;
+      if (o.id === 'chief-platform' && !opts.includePlatform) continue;
+      if (o.id === 'town-hall-table' && !opts.includeTable) continue;
+      out.push({ ...o, active: true });
+    }
+    return out;
+  }
+
+  private planVillagePath(
+    from: { x: number; z: number },
+    to: { x: number; z: number },
+    obstacles: NavigationObstacle[],
+  ): THREE.Vector3[] {
+    const waypoints = findPath({ x: from.x, z: from.z }, { x: to.x, z: to.z }, obstacles);
+    if (waypoints.length < 2) {
+      return [new THREE.Vector3(from.x, 0, from.z), new THREE.Vector3(to.x, 0, to.z)];
+    }
+    return waypoints.map((w) => new THREE.Vector3(w.x, 0, w.z));
+  }
+
+  private walkerForAvatar(avatar: THREE.Object3D): VillageWalker | null {
+    return this.walkers.find((w) => w.avatar === avatar) ?? null;
+  }
+
+  private pendingApprovalCount(): number {
+    return this.nihaoLedSnapshot?.pendingAgentIds.size ?? 0;
+  }
+
+  private villageTalkCandidates(): VillageTalkCandidate[] {
+    const out: VillageTalkCandidate[] = [];
+    const world = new THREE.Vector3();
+    for (const runtime of this.rowAgents) {
+      runtime.avatar.getWorldPosition(world);
+      out.push({
+        id: runtime.id,
+        kind: 'worker',
+        x: world.x,
+        z: world.z,
+        label: runtime.label,
+        department: runtime.role,
+        accent: runtime.color,
+        avatar: runtime.avatar,
+        leds: runtime.leds,
+      });
+    }
+    for (const scenic of this.scenic) {
+      scenic.avatar.getWorldPosition(world);
+      const isChief = scenic.id.startsWith('CHIEF-R');
+      const rowId = isChief ? Number(scenic.id.slice('CHIEF-R'.length)) : 0;
+      const row = NIHAO_ROW_LAYOUTS[rowId - 1];
+      out.push({
+        id: scenic.id,
+        kind: scenic.id === CHIEF_OF_STAFF_SCENIC_ID ? 'chief-of-staff' : isChief ? 'director' : 'staff',
+        x: world.x,
+        z: world.z,
+        label: scenic.name,
+        department: row?.role ?? 'Direction',
+        accent: row?.color ?? this.palette.gold,
+        avatar: scenic.avatar,
+        leds: scenic.leds,
+      });
+    }
+    return out;
   }
 
   /** 10 rangées × 4 agents + plateforme 10 chefs — ajout sans supprimer l'existant. */
@@ -815,8 +1329,834 @@ export class OfficeSceneManager {
         group: chief.group,
         avatar: chief.avatar,
         leds: chief.leds,
+        jarvisHoop: chief.jarvisHoop,
       });
     }
+  }
+
+  // ------------------------------------------------------------------
+  // Village : clavier (ZQSD/WASD + Maj, T parler, double-T appeler, R réunion)
+  // ------------------------------------------------------------------
+
+  private handleVillageKeyDown(e: KeyboardEvent): void {
+    const target = e.target as HTMLElement | null;
+    if (target) {
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (['z', 'q', 's', 'd', 'w', 'a'].includes(k)) this.villageKeys.add(k);
+    if (k === 'shift') this.villageKeys.add('shift');
+    if (k === 't' && !e.repeat) {
+      const now = performance.now();
+      if (isDoubleTap(this.lastTalkKeyAt, now)) {
+        this.lastTalkKeyAt = 0;
+        this.callChiefOfStaff();
+      } else {
+        this.lastTalkKeyAt = now;
+        this.talkToNearest();
+      }
+    }
+    if (k === 'r' && !e.repeat) this.toggleTownHallMeeting();
+  }
+
+  /** Double-T (vidéo) : le chef d'état-major répond où qu'il soit, puis te rejoint. */
+  private callChiefOfStaff(): void {
+    if (!this.chiefOfStaff || !this.playerGroup) return;
+    this.villageActive = true;
+    this.chiefPhoneRaisedUntil = this.villageNow + 1.6;
+    pulseLeds(this.chiefOfStaff.leds, 2000);
+    const directors = this.villageTalkCandidates().filter((p) => p.kind === 'director');
+    const near = nearestPoint(
+      directors,
+      this.playerGroup.position.x,
+      this.playerGroup.position.z,
+      Number.MAX_SAFE_INTEGER,
+    );
+    this.spawnVillageBubble(
+      this.chiefOfStaff.avatar,
+      chiefOfStaffLine(this.pendingApprovalCount(), near?.department ?? null),
+      this.palette.gold,
+      4.5,
+    );
+  }
+
+  private playerHitsObstacle(x: number, z: number): boolean {
+    return this.playerObstacles.some((o) => circleHitsBox(x, z, 0.35, o));
+  }
+
+  /** Déplace « Vous » au clavier, caméra en translation (l'orbit reste à l'utilisateur). */
+  private tickPlayer(dt: number): void {
+    if (!this.playerGroup || !this.camera || !this.playerAvatar) return;
+    const fwdIn = (this.villageKeys.has('z') || this.villageKeys.has('w')) ? 1 : 0;
+    const backIn = this.villageKeys.has('s') ? 1 : 0;
+    const leftIn = (this.villageKeys.has('q') || this.villageKeys.has('a')) ? 1 : 0;
+    const rightIn = this.villageKeys.has('d') ? 1 : 0;
+    if (!fwdIn && !backIn && !leftIn && !rightIn) {
+      if (!this.reducedMotion) this.animateWalkCycle(this.playerAvatar, this.playerPhase, false);
+      return;
+    }
+    this.camera.getWorldDirection(this.tmpV);
+    let fx = this.tmpV.x;
+    let fz = this.tmpV.z;
+    const fl = Math.hypot(fx, fz);
+    if (fl < 0.05) {
+      fx = 0;
+      fz = -1;
+    } else {
+      fx /= fl;
+      fz /= fl;
+    }
+    const rx = -fz;
+    const rz = fx;
+    let mx = fx * (fwdIn - backIn) + rx * (rightIn - leftIn);
+    let mz = fz * (fwdIn - backIn) + rz * (rightIn - leftIn);
+    const ml = Math.hypot(mx, mz);
+    if (ml < 0.01) return;
+    mx /= ml;
+    mz /= ml;
+    const speed = this.villageKeys.has('shift') ? 4.6 : 2.6;
+    const group = this.playerGroup;
+    const prevX = group.position.x;
+    const prevZ = group.position.z;
+    const nx = prevX + mx * speed * dt;
+    if (!this.playerHitsObstacle(nx, prevZ)) group.position.x = nx;
+    const nz = prevZ + mz * speed * dt;
+    if (!this.playerHitsObstacle(group.position.x, nz)) group.position.z = nz;
+    group.position.x = Math.max(ROOM.minX + 1.2, Math.min(ROOM.maxX - 0.8, group.position.x));
+    group.position.z = Math.max(ROOM.minZ + 1.3, Math.min(ROOM.maxZ - 1.2, group.position.z));
+
+    const targetYaw = Math.atan2(mx, mz);
+    group.rotation.y = lerpAngle(group.rotation.y, targetYaw, Math.min(1, dt * 9));
+    this.playerFacing = group.rotation.y;
+    if (!this.reducedMotion) {
+      this.playerPhase += dt * speed * 2.7;
+      this.animateWalkCycle(this.playerAvatar, this.playerPhase, true);
+    }
+
+    const dx = group.position.x - prevX;
+    const dz = group.position.z - prevZ;
+    if (dx === 0 && dz === 0) return;
+    this.villageActive = true;
+    this.camera.position.x += dx;
+    this.camera.position.z += dz;
+    if (this.controls) {
+      this.controls.target.x += dx;
+      this.controls.target.z += dz;
+    }
+    this.lookAtTarget.x += dx;
+    this.lookAtTarget.z += dz;
+    this.lookAtCurrent.x += dx;
+    this.lookAtCurrent.z += dz;
+    if (this.desiredCameraPos) {
+      this.desiredCameraPos.x += dx;
+      this.desiredCameraPos.z += dz;
+    }
+  }
+
+  private animateWalkCycle(avatar: THREE.Group, phase: number, moving: boolean): void {
+    const parts = avatarParts(avatar);
+    const swing = moving ? Math.sin(phase) : 0;
+    const lerpPart = (obj: THREE.Object3D | undefined, target: number) => {
+      if (obj) obj.rotation.x += (target - obj.rotation.x) * 0.45;
+    };
+    lerpPart(parts.leftLeg, swing * 0.55);
+    lerpPart(parts.rightLeg, -swing * 0.55);
+    lerpPart(parts.leftArm, -swing * 0.4);
+    lerpPart(parts.rightArm, swing * 0.4);
+    if (parts.body) {
+      parts.body.position.y = 0.72 + (moving ? Math.abs(Math.sin(phase)) * 0.035 : 0);
+      parts.body.rotation.z = moving ? Math.sin(phase) * 0.03 : 0;
+    }
+  }
+
+  private resetWalkCycle(avatar: THREE.Group): void {
+    const parts = avatarParts(avatar);
+    for (const part of [parts.leftLeg, parts.rightLeg, parts.leftArm, parts.rightArm]) {
+      if (part) part.rotation.x = 0;
+    }
+    if (parts.body) {
+      parts.body.position.y = 0.72;
+      parts.body.rotation.z = 0;
+    }
+  }
+
+  private tickVillage(dt: number, t: number): void {
+    this.livingOffice?.tick(t, this.reducedMotion);
+    if (!this.reducedMotion) {
+      // Auréoles Jarvis : les constellations orbitent autour de chaque tête.
+      for (const runtime of this.rowAgents) runtime.jarvisHoop.rotation.y = t * 0.7;
+      for (const scenic of this.scenic) {
+        if (scenic.jarvisHoop) scenic.jarvisHoop.rotation.y = t * 0.7;
+      }
+      if (this.ceoJarvisHoop) this.ceoJarvisHoop.rotation.y = t * 0.7;
+    }
+    if (this.playerRing) {
+      const s = this.reducedMotion ? 1 : 1 + Math.sin(t * 3) * 0.07;
+      this.playerRing.scale.set(s, s, 1);
+    }
+    const centrepiece = this.townHallTable?.userData['centrepiece'] as THREE.Mesh | undefined;
+    if (centrepiece && !this.reducedMotion) {
+      centrepiece.rotation.y = t * 1.4;
+      const m = centrepiece.material as THREE.MeshStandardMaterial;
+      m.emissiveIntensity = this.meetingActive ? 1.7 : 0.9;
+    }
+    this.tickWalkers(dt);
+    this.tickReports();
+    this.tickChiefOfStaff(dt);
+    this.tickDispatch();
+    this.tickVillageBubbles(dt);
+    this.tickHeadLook(dt);
+    this.tickPassiveLook();
+    this.tickSeatedWorkerIdle(t);
+  }
+
+  private tickSeatedWorkerIdle(t: number): void {
+    if (this.reducedMotion) return;
+    for (const runtime of this.rowAgents) {
+      if (runtime.avatar.parent === this.scene) continue;
+      const parts = avatarParts(runtime.avatar);
+      if (parts.head) {
+        parts.head.position.y =
+          1.18 + Math.sin(t * 2.1 + runtime.desk.position.x * 1.7 + runtime.desk.position.z) * 0.018;
+      }
+    }
+  }
+
+  // --- Marcheurs assis↔debout ---
+
+  private beginSeatedWalk(cfg: {
+    avatar: THREE.Group;
+    rowId: number;
+    goal: { x: number; z: number; y?: number };
+    goalY?: number;
+    finalRotY?: number;
+    speed?: number;
+    mode: VillageWalker['mode'];
+    obstacles: NavigationObstacle[];
+    clearPoint?: THREE.Vector3;
+    startDelay?: number;
+    onArrive?: (walker: VillageWalker) => void;
+  }): VillageWalker | null {
+    if (!this.scene) return null;
+    const parent = cfg.avatar.parent;
+    if (!parent || parent === this.scene) return null;
+    const seatPos = cfg.avatar.position.clone();
+    const seatRotY = cfg.avatar.rotation.y;
+    const seatScale = cfg.avatar.scale.x;
+    const startWorld = cfg.avatar.getWorldPosition(new THREE.Vector3());
+    this.scene.attach(cfg.avatar);
+
+    const goalY = cfg.goalY ?? 0;
+    const pts = this.planVillagePath(startWorld, cfg.goal, cfg.obstacles);
+    pts[0]!.set(startWorld.x, startWorld.y, startWorld.z);
+    for (let i = 1; i < pts.length; i++) pts[i]!.y = goalY;
+    if (cfg.clearPoint) {
+      const cp = new THREE.Vector3(cfg.clearPoint.x, goalY, cfg.clearPoint.z);
+      if (cp.distanceTo(pts[0]!) > 0.05) pts.splice(1, 0, cp);
+    }
+    if (cfg.goal.y !== undefined && pts.length) pts[pts.length - 1]!.y = cfg.goal.y;
+
+    const walker: VillageWalker = {
+      avatar: cfg.avatar,
+      seatParent: parent,
+      seatPos,
+      seatRotY,
+      seatScale,
+      path: pts,
+      seg: 0,
+      speed: cfg.speed ?? 1.8,
+      phase: this.villageNow * 3 + cfg.rowId,
+      mode: cfg.mode,
+      rowId: cfg.rowId,
+      startAt: this.villageNow + (cfg.startDelay ?? 0),
+      pauseUntil: 0,
+      finalRotY: cfg.finalRotY,
+      onArrive: cfg.onArrive,
+    };
+    this.walkers.push(walker);
+    return walker;
+  }
+
+  private setWalkerPath(
+    walker: VillageWalker,
+    goal: { x: number; z: number },
+    obstacles: NavigationObstacle[],
+    goalY: number,
+    finalY?: number,
+  ): void {
+    const pts = this.planVillagePath(walker.avatar.position, goal, obstacles);
+    pts[0]!.set(walker.avatar.position.x, walker.avatar.position.y, walker.avatar.position.z);
+    for (let i = 1; i < pts.length; i++) pts[i]!.y = goalY;
+    if (finalY !== undefined && pts.length) pts[pts.length - 1]!.y = finalY;
+    walker.path = pts;
+    walker.seg = 0;
+    walker.pauseUntil = 0;
+    walker.startAt = this.villageNow;
+  }
+
+  private sitBack(walker: VillageWalker): void {
+    walker.seatParent.attach(walker.avatar);
+    walker.avatar.position.copy(walker.seatPos);
+    walker.avatar.rotation.set(0, walker.seatRotY, 0);
+    walker.avatar.scale.setScalar(walker.seatScale);
+    this.resetWalkCycle(walker.avatar);
+    const i = this.walkers.indexOf(walker);
+    if (i >= 0) this.walkers.splice(i, 1);
+  }
+
+  private removeWalker(walker: VillageWalker): void {
+    const i = this.walkers.indexOf(walker);
+    if (i >= 0) this.walkers.splice(i, 1);
+  }
+
+  private arriveWalker(walker: VillageWalker): void {
+    this.resetWalkCycle(walker.avatar);
+    if (walker.finalRotY !== undefined) walker.avatar.rotation.y = walker.finalRotY;
+    const cb = walker.onArrive;
+    walker.onArrive = undefined;
+    if (cb) cb(walker);
+    else this.removeWalker(walker);
+  }
+
+  private tickWalkers(dt: number): void {
+    for (const walker of [...this.walkers]) {
+      if (!this.walkers.includes(walker)) continue;
+      if (walker.mode === 'at-meeting') continue;
+      if (this.villageNow < walker.startAt) continue;
+      if (this.villageNow < walker.pauseUntil) {
+        if (walker.finalRotY !== undefined) {
+          walker.avatar.rotation.y = lerpAngle(walker.avatar.rotation.y, walker.finalRotY, Math.min(1, dt * 4));
+        }
+        continue;
+      }
+      if (walker.afterPause) {
+        const cb = walker.afterPause;
+        walker.afterPause = undefined;
+        cb(walker);
+        continue;
+      }
+      if (walker.seg >= walker.path.length - 1) {
+        this.arriveWalker(walker);
+        continue;
+      }
+      let remaining = walker.speed * dt;
+      let arrived = false;
+      while (remaining > 0 && walker.seg < walker.path.length - 1) {
+        const from = walker.path[walker.seg]!;
+        const to = walker.path[walker.seg + 1]!;
+        const dx = to.x - from.x;
+        const dy = to.y - from.y;
+        const dz = to.z - from.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 0.001) {
+          walker.seg++;
+          continue;
+        }
+        const step = Math.min(remaining, dist);
+        const f = step / dist;
+        walker.avatar.position.x += dx * f;
+        walker.avatar.position.y += dy * f;
+        walker.avatar.position.z += dz * f;
+        walker.avatar.rotation.y = lerpAngle(
+          walker.avatar.rotation.y,
+          Math.atan2(dx, dz),
+          Math.min(1, dt * 10),
+        );
+        remaining -= step;
+        if (step >= dist - 1e-4) {
+          walker.avatar.position.set(to.x, to.y, to.z);
+          walker.seg++;
+          if (walker.seg >= walker.path.length - 1) arrived = true;
+        }
+      }
+      if (arrived) {
+        this.arriveWalker(walker);
+      } else {
+        walker.phase += dt * walker.speed * 2.9;
+        if (!this.reducedMotion) this.animateWalkCycle(walker.avatar, walker.phase, true);
+      }
+    }
+  }
+
+  private chiefFrontPoint(rowId: number): { x: number; z: number } {
+    const row = NIHAO_ROW_LAYOUTS[rowId - 1]!;
+    return {
+      x: row.chief.x,
+      z: CHIEF_PLATFORM.z + CHIEF_PLATFORM.depth / 2 + 0.95,
+    };
+  }
+
+  /** Point debout devant le bureau d'un ouvrier (à qui le directeur parle). */
+  private workerStandPoint(runtime: RowAgentRuntime): { x: number; z: number } {
+    const world = runtime.avatar.getWorldPosition(new THREE.Vector3());
+    return { x: world.x, z: world.z + 1.05 };
+  }
+
+  // --- Rapports ouvrier → chef (comportement d'équipe, étape 4 vidéo) ---
+
+  private tickReports(): void {
+    if (this.reducedMotion || this.meetingActive || this.dispatch || !this.scene) return;
+    if (this.villageNow < this.nextReportAt) return;
+    if (this.walkers.some((w) => w.mode === 'report-out' || w.mode === 'report-return')) {
+      this.nextReportAt = this.villageNow + 4;
+      return;
+    }
+    if (!this.rowAgents.length) return;
+    const runtime = this.rowAgents[this.reportCursor % this.rowAgents.length];
+    this.reportCursor += 1;
+    this.nextReportAt = this.villageNow + 16 + ((this.reportCursor * 5) % 18);
+    if (!runtime || this.walkerForAvatar(runtime.avatar)) return;
+    this.startWorkerReport(runtime);
+  }
+
+  private startWorkerReport(runtime: RowAgentRuntime): void {
+    const row = NIHAO_ROW_LAYOUTS[runtime.rowId - 1];
+    if (!row) return;
+    const goal = this.chiefFrontPoint(runtime.rowId);
+    const clear = runtime.avatar.getWorldPosition(new THREE.Vector3());
+    clear.z += 0.55;
+    const obstacles = this.villageNavObstacles({
+      excludeDeskIds: new Set([`desk-${runtime.id}`]),
+      includePlatform: true,
+      includeTable: true,
+    });
+    this.beginSeatedWalk({
+      avatar: runtime.avatar,
+      rowId: runtime.rowId,
+      goal,
+      goalY: 0,
+      speed: 1.7,
+      mode: 'report-out',
+      clearPoint: clear,
+      obstacles,
+      onArrive: (walker) => {
+        walker.finalRotY = Math.atan2(row.chief.x - goal.x, row.chief.z - goal.z);
+        this.spawnVillageBubble(walker.avatar, 'Rapport prêt, chef.', runtime.color, 3);
+        pulseLeds(runtime.leds, 1800);
+        walker.pauseUntil = this.villageNow + 2.6;
+        walker.afterPause = (w2) => {
+          w2.mode = 'report-return';
+          w2.finalRotY = undefined;
+          this.setWalkerPath(w2, { x: clear.x, z: clear.z }, obstacles, 0);
+          w2.onArrive = (w3) => this.sitBack(w3);
+        };
+      },
+    });
+  }
+
+  // --- Chef d'état-major : il vous suit, téléphone à la main ---
+
+  private tickChiefOfStaff(dt: number): void {
+    const chief = this.chiefOfStaff;
+    if (!chief || !this.scene) return;
+    const following = this.villageActive || this.meetingActive;
+    if (following && !this.chiefPostHidden) {
+      chief.group.traverse((obj) => {
+        if (obj.name === 'staff-rug' || obj.name === 'staff-stand') obj.visible = false;
+      });
+      this.chiefPostHidden = true;
+    }
+
+    if (following) {
+      let tx = chief.group.position.x;
+      let tz = chief.group.position.z;
+      if (this.meetingActive) {
+        tx = CHIEF_OF_STAFF_COUNCIL_SPOT.x;
+        tz = CHIEF_OF_STAFF_COUNCIL_SPOT.z;
+      } else if (this.playerGroup) {
+        const f = this.playerFacing;
+        tx = this.playerGroup.position.x - Math.sin(f) * 1.25 + Math.cos(f) * 0.85;
+        tz = this.playerGroup.position.z - Math.cos(f) * 1.25 - Math.sin(f) * 0.85;
+      }
+      const dx = tx - chief.group.position.x;
+      const dz = tz - chief.group.position.z;
+      const dist = Math.hypot(dx, dz);
+
+      if (this.reducedMotion) {
+        if (dist > 0.05) chief.group.position.set(tx, 0, tz);
+      } else if (dist > 0.55) {
+        if (!this.chiefFollowPath || this.villageNow >= this.chiefFollowReplanAt) {
+          const obstacles = this.villageNavObstacles({ includePlatform: true, includeTable: true });
+          this.chiefFollowPath = this.planVillagePath(chief.group.position, { x: tx, z: tz }, obstacles);
+          this.chiefFollowSeg = 0;
+          this.chiefFollowReplanAt = this.villageNow + 0.9;
+        }
+        const speed = dist > 4 ? 3.1 : 2.0;
+        let remaining = speed * dt;
+        while (remaining > 0 && this.chiefFollowSeg < this.chiefFollowPath.length - 1) {
+          const from = this.chiefFollowPath[this.chiefFollowSeg]!;
+          const to = this.chiefFollowPath[this.chiefFollowSeg + 1]!;
+          const ddx = to.x - from.x;
+          const ddz = to.z - from.z;
+          const segLen = Math.hypot(ddx, ddz);
+          if (segLen < 0.001) {
+            this.chiefFollowSeg++;
+            continue;
+          }
+          const step = Math.min(remaining, segLen);
+          const f2 = step / segLen;
+          chief.group.position.x += ddx * f2;
+          chief.group.position.z += ddz * f2;
+          chief.group.rotation.y = lerpAngle(
+            chief.group.rotation.y,
+            Math.atan2(ddx, ddz),
+            Math.min(1, dt * 8),
+          );
+          remaining -= step;
+          if (step >= segLen - 1e-4) this.chiefFollowSeg++;
+        }
+        this.chiefFollowPhase += dt * speed * 2.9;
+        this.animateWalkCycle(chief.avatar, this.chiefFollowPhase, true);
+      } else {
+        this.chiefFollowPath = null;
+        this.resetWalkCycle(chief.avatar);
+        let faceYaw = chief.group.rotation.y;
+        if (this.meetingActive) {
+          faceYaw = Math.atan2(TOWN_HALL_TABLE.x - chief.group.position.x, TOWN_HALL_TABLE.z - chief.group.position.z);
+        } else if (this.playerGroup) {
+          faceYaw = Math.atan2(
+            this.playerGroup.position.x - chief.group.position.x,
+            this.playerGroup.position.z - chief.group.position.z,
+          );
+        }
+        chief.group.rotation.y = lerpAngle(chief.group.rotation.y, faceYaw, Math.min(1, dt * 5));
+      }
+    }
+
+    // Bras téléphone : levé pendant l'appel, baissé ensuite (par-dessus le cycle de marche).
+    const parts = avatarParts(chief.avatar);
+    if (parts.rightArm) {
+      const target = this.villageNow < this.chiefPhoneRaisedUntil ? -1.25 : 0;
+      parts.rightArm.rotation.x += (target - parts.rightArm.rotation.x) * Math.min(1, dt * 7);
+    }
+  }
+
+  // --- Flux de tâche : chef d'état-major → directeur → ouvrier → rapport ---
+
+  private tickDispatch(): void {
+    const d = this.dispatch;
+    if (!d || !this.scene) return;
+    const accent = NIHAO_ROW_LAYOUTS[d.rowId - 1]?.color ?? this.palette.gold;
+
+    if (d.phase === 'calling') {
+      if (this.villageNow < d.phaseUntil) return;
+      d.phase = 'directing';
+      if (this.meetingActive || this.reducedMotion || this.walkerForAvatar(d.chief.avatar)) {
+        this.spawnVillageBubble(d.chief.avatar, `Bien reçu — ${d.task.label}`, accent, 4);
+        this.spawnVillageBubble(d.worker.avatar, d.task.label, d.worker.color, 4);
+        pulseLeds(d.worker.leds, 2400);
+        d.phase = 'working';
+        d.phaseUntil = this.villageNow + 3;
+        return;
+      }
+      const goal = this.workerStandPoint(d.worker);
+      const obstacles = this.villageNavObstacles({
+        excludeDeskIds: new Set([`desk-${d.worker.id}`]),
+      });
+      const walker = this.beginSeatedWalk({
+        avatar: d.chief.avatar,
+        rowId: d.rowId,
+        goal,
+        goalY: 0,
+        speed: 2.05,
+        mode: 'dispatch-out',
+        obstacles,
+        onArrive: (w) => {
+          w.finalRotY = Math.atan2(
+            d.worker.desk.position.x - goal.x,
+            d.worker.desk.position.z - goal.z,
+          );
+          this.spawnVillageBubble(w.avatar, d.task.label, accent, 4.5);
+          this.spawnVillageBubble(d.worker.avatar, "Bien reçu, je m'en occupe.", d.worker.color, 4);
+          pulseLeds(d.worker.leds, 2600);
+          pulseLeds(d.chief.leds, 1800);
+          if (this.dispatch === d) {
+            d.phase = 'working';
+            d.phaseUntil = this.villageNow + 4.5;
+          }
+          w.pauseUntil = this.villageNow + 2.2;
+          w.afterPause = (w2) => {
+            w2.mode = 'dispatch-return';
+            w2.finalRotY = undefined;
+            const seatWorld = w2.seatParent.localToWorld(w2.seatPos.clone());
+            this.setWalkerPath(w2, { x: seatWorld.x, z: seatWorld.z }, obstacles, 0, seatWorld.y);
+            w2.onArrive = (w3) => this.sitBack(w3);
+          };
+        },
+      });
+      d.walker = walker;
+      if (!walker) {
+        d.phase = 'working';
+        d.phaseUntil = this.villageNow + 2;
+      }
+      return;
+    }
+
+    if (d.phase === 'directing') {
+      if (d.walker && !this.walkers.includes(d.walker)) {
+        d.phase = 'working';
+        d.phaseUntil = this.villageNow + 2;
+      }
+      return;
+    }
+
+    if (d.phase === 'working') {
+      if (this.villageNow < d.phaseUntil) return;
+      d.phase = 'reporting';
+      d.phaseUntil = this.villageNow + 2.6;
+      if (d.task.requiresApproval) {
+        this.spawnVillageBubble(d.chief.avatar, 'Rapport prêt — validation CEO requise.', '#EF4444', 4.5);
+        pulseLeds(d.chief.leds, 3000);
+        this.bellRingUntil = performance.now() + 2800;
+      } else {
+        this.spawnVillageBubble(d.chief.avatar, 'Rapport prêt — dossier bouclé.', accent, 4);
+      }
+      if (this.chiefOfStaff) {
+        this.chiefPhoneRaisedUntil = this.villageNow + 2.2;
+        this.spawnVillageBubble(this.chiefOfStaff.avatar, VILLAGE_GUARDRAIL_LINE, this.palette.gold, 4);
+      }
+      return;
+    }
+
+    if (this.villageNow >= d.phaseUntil) this.dispatch = null;
+  }
+
+  // --- Conseil (« town hall ») : les directeurs prennent leur chaise attitrée ---
+
+  private startTownHallMeeting(): void {
+    if (this.walkers.some((w) => w.mode.startsWith('report') || w.mode.startsWith('dispatch'))) {
+      if (this.chiefOfStaff) {
+        this.spawnVillageBubble(
+          this.chiefOfStaff.avatar,
+          'Un instant — les équipes sont en déplacement.',
+          this.palette.gold,
+          3.5,
+        );
+      }
+      return;
+    }
+    this.meetingActive = true;
+    this.meetingArrived = 0;
+    if (this.townHallTable) pulseObjectClick(this.townHallTable, this.reducedMotion);
+    if (this.chiefOfStaff) {
+      this.spawnVillageBubble(this.chiefOfStaff.avatar, 'Je réunis le conseil, patron.', this.palette.gold, 4);
+    }
+    const obstacles = this.villageNavObstacles({ includeTable: true });
+    let idx = 0;
+    for (const row of NIHAO_ROW_LAYOUTS) {
+      const chief = this.scenic.find((s) => s.id === `CHIEF-R${row.rowId}`);
+      if (!chief) continue;
+      const seat = townHallSeatForRow(row.rowId);
+      const delay = idx * 0.45;
+      idx += 1;
+      if (this.reducedMotion) {
+        const parent = chief.avatar.parent;
+        const seatParent = parent;
+        if (!seatParent || !this.scene) continue;
+        const seatPos = chief.avatar.position.clone();
+        const seatRotY = chief.avatar.rotation.y;
+        const seatScale = chief.avatar.scale.x;
+        this.scene.attach(chief.avatar);
+        chief.avatar.position.set(seat.x, 0.45, seat.z);
+        chief.avatar.rotation.set(0, seat.rotY, 0);
+        this.walkers.push({
+          avatar: chief.avatar,
+          seatParent,
+          seatPos,
+          seatRotY,
+          seatScale,
+          path: [],
+          seg: 0,
+          speed: 0,
+          phase: 0,
+          mode: 'at-meeting',
+          rowId: row.rowId,
+          startAt: 0,
+          pauseUntil: 0,
+        });
+        this.meetingArrived += 1;
+        continue;
+      }
+      this.beginSeatedWalk({
+        avatar: chief.avatar,
+        rowId: row.rowId,
+        goal: { x: seat.x, z: seat.z, y: 0.45 },
+        goalY: 0,
+        finalRotY: seat.rotY,
+        speed: 1.9,
+        mode: 'meeting-out',
+        obstacles,
+        startDelay: delay,
+        onArrive: (w) => {
+          w.mode = 'at-meeting';
+          this.meetingArrived += 1;
+          if (this.meetingArrived === 10) {
+            const host = this.scenic.find((s) => s.id === 'CHIEF-R1');
+            if (host) {
+              this.spawnVillageBubble(host.avatar, 'Conseil réuni — à vous, patron.', this.palette.gold, 5);
+            }
+          }
+        },
+      });
+    }
+    if (this.reducedMotion) {
+      const host = this.scenic.find((s) => s.id === 'CHIEF-R1');
+      if (host) {
+        this.spawnVillageBubble(host.avatar, 'Conseil réuni — à vous, patron.', this.palette.gold, 5);
+      }
+    }
+  }
+
+  private endTownHallMeeting(): void {
+    this.meetingActive = false;
+    if (this.chiefOfStaff) {
+      this.spawnVillageBubble(
+        this.chiefOfStaff.avatar,
+        'Conseil terminé — tout le monde à son poste.',
+        this.palette.gold,
+        4,
+      );
+    }
+    const obstacles = this.villageNavObstacles({ includeTable: true });
+    for (const walker of [...this.walkers]) {
+      if (walker.mode !== 'at-meeting') continue;
+      if (this.reducedMotion) {
+        this.sitBack(walker);
+        continue;
+      }
+      const seatWorld = walker.seatParent.localToWorld(walker.seatPos.clone());
+      walker.mode = 'meeting-return';
+      walker.finalRotY = undefined;
+      this.setWalkerPath(walker, { x: seatWorld.x, z: seatWorld.z }, obstacles, 0, seatWorld.y);
+      walker.onArrive = (w) => this.sitBack(w);
+    }
+  }
+
+  // --- Bulles village + regards (« tout le monde vous regarde passer ») ---
+
+  private spawnVillageBubble(
+    target: THREE.Object3D,
+    text: string,
+    color: string,
+    duration = 4.5,
+    yOffset = 2.15,
+  ): void {
+    if (!this.scene || !this.bubblesEnabled || !text) return;
+    const existing = this.villageBubbles.find((b) => b.target === target);
+    if (existing) {
+      setBubbleText(existing.sprite, text, color);
+      existing.color = color;
+      existing.until = this.villageNow + duration;
+      existing.yOffset = yOffset;
+      existing.fading = false;
+      fadeBubbleIn(existing.sprite, this.reducedMotion);
+      return;
+    }
+    if (this.villageBubbles.length >= 6) {
+      const old = this.villageBubbles.shift();
+      if (old) {
+        this.scene.remove(old.sprite);
+        disposeSpeechBubble(old.sprite);
+      }
+    }
+    const sprite = createSpeechBubble(text, color);
+    const world = target.getWorldPosition(new THREE.Vector3());
+    sprite.position.set(world.x, world.y + yOffset, world.z);
+    this.scene.add(sprite);
+    fadeBubbleIn(sprite, this.reducedMotion);
+    this.villageBubbles.push({
+      sprite,
+      target,
+      color,
+      until: this.villageNow + duration,
+      yOffset,
+      fading: false,
+    });
+  }
+
+  private clearVillageBubbles(): void {
+    for (const b of this.villageBubbles) {
+      this.scene?.remove(b.sprite);
+      disposeSpeechBubble(b.sprite);
+    }
+    this.villageBubbles = [];
+  }
+
+  private tickVillageBubbles(dt: number): void {
+    for (let i = this.villageBubbles.length - 1; i >= 0; i--) {
+      const b = this.villageBubbles[i]!;
+      if (this.villageNow >= b.until && !b.fading) {
+        b.fading = true;
+        fadeBubbleOut(b.sprite, this.reducedMotion);
+        b.until = this.villageNow + 0.4;
+      }
+      if (b.fading && this.villageNow >= b.until) {
+        this.scene?.remove(b.sprite);
+        disposeSpeechBubble(b.sprite);
+        this.villageBubbles.splice(i, 1);
+        continue;
+      }
+      b.target.getWorldPosition(this.tmpV);
+      b.sprite.position.set(this.tmpV.x, this.tmpV.y + b.yOffset, this.tmpV.z);
+      tickBubbleFade(b.sprite, dt);
+    }
+  }
+
+  private triggerHeadLook(avatar: THREE.Group, duration: number): void {
+    const parent = avatar.parent;
+    if (!parent || parent === this.scene) return;
+    if (avatar.userData['villageBaseRotY'] === undefined) {
+      avatar.userData['villageBaseRotY'] = avatar.rotation.y;
+    }
+    this.headLook = {
+      avatar,
+      baseRotY: avatar.userData['villageBaseRotY'] as number,
+      until: this.villageNow + duration,
+    };
+  }
+
+  private tickHeadLook(dt: number): void {
+    const hl = this.headLook;
+    if (!hl) return;
+    const avatar = hl.avatar;
+    if (!avatar.parent || avatar.parent === this.scene) {
+      this.headLook = null;
+      return;
+    }
+    const active = this.villageNow < hl.until && !!this.playerGroup;
+    let targetLocal = hl.baseRotY;
+    if (active && this.playerGroup) {
+      avatar.parent.getWorldQuaternion(this.tmpQ);
+      const fwd = this.tmpV2.set(0, 0, 1).applyQuaternion(this.tmpQ);
+      const parentYaw = Math.atan2(fwd.x, fwd.z);
+      avatar.getWorldPosition(this.tmpV);
+      const yawToPlayer = Math.atan2(
+        this.playerGroup.position.x - this.tmpV.x,
+        this.playerGroup.position.z - this.tmpV.z,
+      );
+      const delta = wrapAngle(yawToPlayer - parentYaw - hl.baseRotY);
+      const clamped = Math.max(-0.7, Math.min(0.7, delta));
+      targetLocal = hl.baseRotY + clamped;
+    }
+    avatar.rotation.y = lerpAngle(avatar.rotation.y, targetLocal, Math.min(1, dt * 6));
+    if (!active && Math.abs(wrapAngle(targetLocal - avatar.rotation.y)) < 0.02) {
+      avatar.rotation.y = hl.baseRotY;
+      this.headLook = null;
+    }
+  }
+
+  private tickPassiveLook(): void {
+    if (!this.villageActive || !this.playerGroup) return;
+    if (this.headLook && this.villageNow < this.headLook.until) return;
+    if (this.villageNow < this.passiveLookAt) return;
+    this.passiveLookAt = this.villageNow + 0.35;
+    const people = this.villageTalkCandidates().filter(
+      (p) => !this.walkerForAvatar(p.avatar) && p.avatar.parent !== this.scene,
+    );
+    const near = nearestPoint(people, this.playerGroup.position.x, this.playerGroup.position.z, 3.4);
+    if (near) this.triggerHeadLook(near.avatar, 1.3);
   }
 
   setSelectedRowDesk(rowDeskId: string | null): void {
@@ -1075,6 +2415,8 @@ export class OfficeSceneManager {
 
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const t = this.clock.elapsedTime;
+    this.villageNow += dt;
+    this.tickPlayer(dt);
 
     // Programmatic camera focus vs user OrbitControls (do not fight pan/orbit).
     const programmaticFocus =
@@ -1170,6 +2512,7 @@ export class OfficeSceneManager {
         parts.head.position.y = 1.18 + Math.sin(t * 2.1 + scenic.group.position.x) * 0.02;
       }
     }
+    this.tickVillage(dt, t);
     for (const hub of this.centralizers) {
       tickCentralizer(hub.group, t, this.reducedMotion);
     }
@@ -1387,6 +2730,11 @@ export class OfficeSceneManager {
     const hit = this.pickInteractive(e.clientX, e.clientY);
     if (!hit) return;
 
+    if (hit.kind === 'jarvis-hoop' && hit.id) {
+      // Auréole cliquée : Jarvis se scope sur l'entité, sélection inchangée.
+      this.jarvisCb?.(hit.id);
+      return;
+    }
     if (hit.kind === 'ceo') {
       if (this.ceoGroup) pulseObjectClick(this.ceoGroup, this.reducedMotion);
       this.selectedAgentId = null;
@@ -1437,6 +2785,11 @@ export class OfficeSceneManager {
       this.selectCb('row-desk', hit.id);
       return;
     }
+    if (hit.kind === 'player') {
+      if (this.playerGroup) pulseObjectClick(this.playerGroup, this.reducedMotion);
+      this.callChiefOfStaff();
+      return;
+    }
     if (hit.kind === 'scenic' && hit.id) {
       const scenic = this.scenic.find((s) => s.id === hit.id);
       if (scenic) {
@@ -1444,11 +2797,29 @@ export class OfficeSceneManager {
         pulseLeds(scenic.leds);
       }
       this.hoveredScenicId = hit.id;
+      if (hit.id === CHIEF_OF_STAFF_SCENIC_ID) {
+        // Clic sur le chef d'état-major : confier une tâche (étape 5 vidéo).
+        this.dispatchTask();
+        return;
+      }
+      if (this.meetingActive && hit.id.startsWith('CHIEF-R') && scenic) {
+        // En conseil : cliquer un directeur lui parle directement (étape 6 vidéo).
+        const rowId = Number(hit.id.slice('CHIEF-R'.length));
+        const dept = NIHAO_ROW_LAYOUTS[rowId - 1]?.role ?? scenic.role;
+        this.spawnVillageBubble(
+          scenic.avatar,
+          directorTalkLine(dept, scenic.name),
+          NIHAO_ROW_LAYOUTS[rowId - 1]?.color ?? this.palette.gold,
+          5,
+        );
+      }
       return;
     }
     if (hit.kind === 'centralizer' && hit.id) {
       const hub = this.centralizers.find((c) => c.id === hit.id);
       if (hub) pulseObjectClick(hub.group, this.reducedMotion);
+      // Table du conseil / hubs qui la bornent : réunir ou disperser (étape 6 vidéo).
+      this.toggleTownHallMeeting();
       return;
     }
     if (hit.kind === 'totem') {
@@ -1583,6 +2954,7 @@ export class OfficeSceneManager {
       nextBell ||
       !!nextScenic ||
       hit?.kind === 'centralizer' ||
+      hit?.kind === 'player' ||
       hit?.kind === 'totem';
     this.renderer.domElement.style.cursor = pointerHit ? 'pointer' : 'default';
 
@@ -1625,6 +2997,17 @@ export class OfficeSceneManager {
     const ndcY = (clientY - rect.top) / rect.height;
     if (!hit) {
       this.tooltipCb({ kind: null, title: '', ndcX, ndcY, visible: false });
+      return;
+    }
+    if (hit.kind === 'jarvis-hoop') {
+      this.tooltipCb({
+        kind: 'agent',
+        title: 'Jarvis',
+        subtitle: 'Cliquer · mode Jarvis',
+        ndcX,
+        ndcY,
+        visible: true,
+      });
       return;
     }
     if (hit.kind === 'agent' && hit.id) {
@@ -1698,12 +3081,26 @@ export class OfficeSceneManager {
       });
       return;
     }
+    if (hit.kind === 'player') {
+      this.tooltipCb({
+        kind: 'player',
+        title: 'Vous — Chief Human Officer',
+        subtitle: 'ZQSD/WASD marcher · Maj courir · T parler · R conseil',
+        ndcX,
+        ndcY,
+        visible: true,
+      });
+      return;
+    }
     if (hit.kind === 'scenic' && hit.id) {
       const scenic = this.scenic.find((s) => s.id === hit.id);
       this.tooltipCb({
         kind: 'scenic',
         title: scenic?.name ?? hit.id,
-        subtitle: scenic?.role ?? 'Assistant',
+        subtitle:
+          hit.id === CHIEF_OF_STAFF_SCENIC_ID
+            ? 'Clique : confier une tâche · Double-T : l\'appeler · Il te suit'
+            : scenic?.role ?? 'Assistant',
         ndcX,
         ndcY,
         visible: true,
@@ -1714,8 +3111,10 @@ export class OfficeSceneManager {
       const hub = this.centralizers.find((c) => c.id === hit.id);
       this.tooltipCb({
         kind: 'centralizer',
-        title: hub?.name ?? 'Centralisateur',
-        subtitle: 'Bande claire — flux de données',
+        title: hit.id === 'hub-table' ? 'Table du conseil' : hub?.name ?? 'Centralisateur',
+        subtitle: this.meetingActive
+          ? 'Cliquer : disperser le conseil'
+          : 'Cliquer : réunir les directeurs (R)',
         ndcX,
         ndcY,
         visible: true,
@@ -1766,6 +3165,8 @@ export class OfficeSceneManager {
     for (const hub of this.centralizers) {
       targets.push(hub.group);
     }
+    if (this.townHallTable) targets.push(this.townHallTable);
+    if (this.playerGroup) targets.push(this.playerGroup);
     for (const totem of this.totems) {
       targets.push(totem);
     }
@@ -1777,6 +3178,10 @@ export class OfficeSceneManager {
 
     let obj: THREE.Object3D | null = hits[0].object;
     while (obj) {
+      if (obj.userData['type'] === 'jarvis-hoop') {
+        return { kind: 'jarvis-hoop', id: obj.userData['jarvisId'] as string };
+      }
+      if (obj.userData['type'] === 'player') return { kind: 'player' };
       if (obj.userData['type'] === 'ceo-bell') return { kind: 'bell' };
       if (obj.userData['type'] === 'ceo') return { kind: 'ceo' };
       if (obj.userData['type'] === 'library' && obj.userData['libraryId']) {

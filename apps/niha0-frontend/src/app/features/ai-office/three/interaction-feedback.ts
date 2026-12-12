@@ -41,7 +41,7 @@ export function setEmissiveBoost(
   });
 }
 
-export type SceneTooltipKind = 'agent' | 'library' | 'ceo' | 'bell' | 'scenic' | 'centralizer' | 'totem' | null;
+export type SceneTooltipKind = 'agent' | 'library' | 'ceo' | 'bell' | 'scenic' | 'centralizer' | 'totem' | 'player' | null;
 
 export interface SceneTooltipPayload {
   kind: SceneTooltipKind;

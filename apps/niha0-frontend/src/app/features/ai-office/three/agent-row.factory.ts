@@ -14,6 +14,7 @@ import { memberTitleForRow } from '../config/team-roles';
 import { teamForRow } from '../config/team-colors';
 import { RENDER_PERF, stripCastShadows } from './render-performance';
 import { createCompactDeskLabel } from './desk-nameplate.factory';
+import { createJarvisHoop } from './jarvis-hoop.factory';
 import type { RowLayoutConfig } from '../models/row-config.model';
 import type { ScenePalette } from './types';
 
@@ -37,6 +38,8 @@ export interface RowAgentRuntime {
   clickZone: THREE.Mesh;
   focusRing: THREE.Group;
   hoverLabel: THREE.Sprite | null;
+  /** Cerceau Jarvis autour de l'avatar (spin animé par le SceneManager). */
+  jarvisHoop: THREE.Group;
 }
 
 function attachSeatedAvatar(desk: THREE.Group, avatar: THREE.Group): void {
@@ -91,6 +94,9 @@ export function createAgentRowDesks(
     avatar.add(leds);
     setLedMode(leds, 'green');
 
+    const jarvisHoop = createJarvisHoop(code, accent);
+    avatar.add(jarvisHoop);
+
     const clickZone = new THREE.Mesh(
       new THREE.CircleGeometry(0.92, RENDER_PERF.clickZoneSegments),
       new THREE.MeshBasicMaterial({
@@ -129,6 +135,7 @@ export function createAgentRowDesks(
       clickZone,
       focusRing,
       hoverLabel,
+      jarvisHoop,
     };
   });
 }
@@ -141,6 +148,8 @@ export interface ChiefDeskRuntime {
   desk: THREE.Group;
   avatar: THREE.Group;
   leds: THREE.Group;
+  /** Cerceau Jarvis autour de l'avatar du chef. */
+  jarvisHoop: THREE.Group;
 }
 
 function darkenHex(hex: string, factor = 0.82): string {
@@ -193,6 +202,9 @@ export function createChiefDesk(
   avatar.add(leds);
   setLedMode(leds, 'green');
 
+  const jarvisHoop = createJarvisHoop(code, chiefAccent);
+  avatar.add(jarvisHoop);
+
   const hit = new THREE.Mesh(
     new THREE.BoxGeometry(1.0, 1.8, 0.9),
     new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
@@ -211,6 +223,7 @@ export function createChiefDesk(
     desk,
     avatar,
     leds,
+    jarvisHoop,
   };
 }
 

@@ -10,6 +10,7 @@ import {
 } from './layout';
 import type { ScenePalette, SceneTheme } from './types';
 import { RENDER_PERF, resolveShadowMapSize, shouldDisableShadows } from './render-performance';
+import { createLivingOffice, type LivingOfficeRuntime } from './village-life.factory';
 
 function isDayTheme(theme: SceneTheme): boolean {
   return theme === 'SOLARPUNK' || theme === 'CORPORATE';
@@ -47,7 +48,7 @@ export function buildOfficeEnvironment(
   scene: THREE.Scene,
   palette: ScenePalette,
   theme: SceneTheme,
-): void {
+): LivingOfficeRuntime {
   scene.background = new THREE.Color(palette.bg);
   const isDay = isDayTheme(theme);
   // Far fog extended so a zoomed-out full-room framing does not dissolve walls/desks
@@ -61,6 +62,10 @@ export function buildOfficeEnvironment(
   addZoneMarkers(scene, palette, theme);
   addPlants(scene, palette, theme);
   addNihaoLogo(scene, palette, theme);
+  // Monde vivant (fumée, drapeaux, fontaine, oiseaux…) — tické par le scene-manager.
+  const living = createLivingOffice(palette, theme);
+  scene.add(living.group);
+  return living;
 }
 
 function addLights(scene: THREE.Scene, palette: ScenePalette, theme: SceneTheme): void {

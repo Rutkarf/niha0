@@ -69,14 +69,53 @@ export function createCartoonAvatar(code: string, accentHex: string): THREE.Grou
 
   addAccessory(root, code, accentHex);
 
-  root.userData['parts'] = { head, body, leftArm, rightArm };
+  root.userData['parts'] = { head, body, leftArm, rightArm, leftLeg, rightLeg };
   root.userData['code'] = code;
   root.userData['type'] = 'avatar';
 
   return root;
 }
 
+/** Téléphone du chef d'état-major (il « appelle » les directeurs — étape 5/6 vidéo). */
+export function attachChiefPhone(avatar: THREE.Group): THREE.Group {
+  const phone = new THREE.Group();
+  phone.name = 'chief-phone';
+  const shell = new THREE.Mesh(
+    new THREE.BoxGeometry(0.1, 0.18, 0.035),
+    softMat('#1E293B', { roughness: 0.35, metalness: 0.4 }),
+  );
+  const screen = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.075, 0.14),
+    softMat('#7DD3FC', { emissive: '#38BDF8', emissiveIntensity: 0.7 }),
+  );
+  screen.position.z = 0.02;
+  phone.add(shell, screen);
+  phone.position.set(0.38, 0.82, 0.16);
+  phone.rotation.set(-0.35, 0.25, 0.1);
+  avatar.add(phone);
+  return phone;
+}
+
 function addAccessory(root: THREE.Group, code: string, accentHex: string): void {
+  // Ouvriers du village (bureaux Nihao R{n}A{m}) : gilet jaune de sécurité,
+  // comme les workers en « yellow vest » de la vidéo — on les reconnaît au premier coup d'œil.
+  if (/^R\d+A\d+$/.test(code)) {
+    const vestMat = softMat('#FACC15', { emissive: '#EAB308', emissiveIntensity: 0.45, roughness: 0.5 });
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.235, 0.075, 8, 20), vestMat);
+    band.rotation.x = Math.PI / 2;
+    band.position.y = 0.72;
+    const stripe = new THREE.Mesh(
+      new THREE.TorusGeometry(0.245, 0.02, 6, 20),
+      softMat('#E2E8F0', { emissive: '#CBD5E1', emissiveIntensity: 0.35, metalness: 0.5 }),
+    );
+    stripe.rotation.x = Math.PI / 2;
+    stripe.position.y = 0.64;
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.05), vestMat);
+    panel.position.set(0, 0.74, 0.19);
+    panel.rotation.x = 0.12;
+    root.add(band, stripe, panel);
+    return;
+  }
   switch (code) {
     case 'MARKETING': {
       const scarf = new THREE.Mesh(

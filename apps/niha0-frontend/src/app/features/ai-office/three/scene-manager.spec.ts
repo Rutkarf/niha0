@@ -24,6 +24,14 @@ describe('OfficeSceneManager lifecycle', () => {
     expect(typeof manager.onTooltip).toBe('function');
     expect(typeof manager.applySceneAppearance).toBe('function');
     expect(typeof manager.setCeoOfficeState).toBe('function');
+    // Village (canvas) : tâche du chef d'état-major, conseil, discussion.
+    expect(typeof manager.dispatchTask).toBe('function');
+    expect(typeof manager.toggleTownHallMeeting).toBe('function');
+    expect(typeof manager.townHallMeetingActive).toBe('function');
+    expect(manager.townHallMeetingActive()).toBe(false);
+    expect(typeof manager.talkToNearest).toBe('function');
+    expect(() => manager.dispatchTask()).not.toThrow();
+    expect(() => manager.talkToNearest()).not.toThrow();
     manager.dispose();
   });
 });
